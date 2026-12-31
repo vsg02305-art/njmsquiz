@@ -37,6 +37,25 @@ function mmss(seconds) {
   const s = Math.max(0, Math.round(seconds));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
+function fmtSchedule(ts) {
+  if (!ts) return '—';
+  try {
+    return new Date(ts).toLocaleString('en-IN', {
+      weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
+    });
+  } catch { return '—'; }
+}
+function untilText(ts, nowMs) {
+  const diff = Math.max(0, ts - nowMs);
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'Starting any moment';
+  if (mins < 60) return `Starts in ${mins} min`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  if (hrs < 24) return `Starts in ${hrs}h${rem ? ` ${rem}m` : ''}`;
+  const days = Math.floor(hrs / 24);
+  return `Starts in ${days} day${days === 1 ? '' : 's'}`;
+}
 function phaseLabel(phase) {
   return ({
     idle: 'No quiz scheduled', join: 'Join now', lobby: 'Waiting to start', countdown: 'Starting soon',
@@ -94,7 +113,7 @@ export function createUserApp(root) {
   function go(path) { location.hash = `#${path}`; }
   function now() { return Date.now() + state.offset; }
   function needsAuth(path) {
-    return path === '/play' || path === '/leaderboard' || path === '/history' || path.startsWith('/history/') || path === '/profile';
+    return path === '/play' || path === '/history' || path.startsWith('/history/') || path === '/profile';
   }
 
   /* ---------------------------------- shell ---------------------------------- */
@@ -102,7 +121,8 @@ export function createUserApp(root) {
     const path = currentPath();
     const active = (href, exact) => (exact ? path === href : (path === href || (href !== '/' && path.startsWith(href)))) ? ' active' : '';
     const liveOn = Boolean(state.live && state.live.session && state.live.phase !== 'ended' && state.live.phase !== 'idle');
-    const right = state.token
+    const authed = Boolean(state.token);
+    const right = authed
       ? `<a class="user-chip" href="#/profile" title="Your profile">
            <span class="avatar sm">${initials(state.user?.name, state.user?.surname)}</span>
            <span class="user-chip-name">${esc(fullName(state.user) || 'My profile')}</span>
@@ -112,11 +132,12 @@ export function createUserApp(root) {
     return `<header class="topbar"><div class="topbar-inner">
       <a class="brand" href="#/"><span class="brand-mark brand-logo">${quizLogo}</span><span class="brand-name">NJMS <em>Quiz Up</em></span></a>
       <nav class="nav">
-        <a class="nav-link${active('/', true)}" href="#/"><span class="online-dot${liveOn ? '' : ' hidden'}" data-nav-live-dot></span>Live</a>
+        <a class="nav-link${active('/', true)}" href="#/"><span class="online-dot${liveOn ? '' : ' hidden'}" data-nav-live-dot></span>Live Quiz</a>
         <a class="nav-link${active('/leaderboard')}" href="#/leaderboard">Leaderboard</a>
-        <a class="nav-link${active('/history')}" href="#/history">History</a>
-        <a class="nav-link${active('/profile')}" href="#/profile">Profile</a>
-        <a class="nav-link" href="#/admin" title="Host admin panel">Host panel</a>
+        ${authed
+          ? `<a class="nav-link${active('/history')}" href="#/history">History</a>
+        <a class="nav-link${active('/profile')}" href="#/profile">Profile</a>`
+          : ''}
       </nav>
       <div class="topbar-right">${right}</div>
     </div></header>`;
@@ -124,7 +145,7 @@ export function createUserApp(root) {
   function footerHtml() {
     return `<footer class="site-foot"><div class="narrow between">
       <span>© ${new Date().getFullYear()} Nagpur Jila Maheshwari Sabha — NJMS Quiz Up</span>
-      <span class="faint">Live quiz portal · User panel</span>
+      <span class="faint">Live quiz portal · <a href="#/admin" title="Host admin panel">Host panel</a></span>
     </div></footer>`;
   }
   function ensureShell() {
@@ -216,7 +237,9 @@ export function createUserApp(root) {
       try {
         const pl = await api.get('/api/live/public', { token: null });
         state.publicLive = pl;
-        if (currentPath() === '/') renderLanding();
+        const path = currentPath();
+        if (path === '/') renderLanding();
+        else if (path === '/leaderboard') renderLeaderboard();
       } catch { /* ignore */ }
     };
     fetchPub();
@@ -565,9 +588,32 @@ export function createUserApp(root) {
     }
     return state.publicLive || { live: false, phase: 'idle' };
   }
+  function upcomingPanelHtml(list) {
+    const rows = list.length
+      ? list.map((u) => `<div class="upcoming-item" data-upcoming-id="${esc(u.id)}">
+          <div class="upcoming-main">
+            <div class="upcoming-label">Quiz theme</div>
+            <div class="upcoming-theme">${esc(u.theme || u.title || 'Quiz')}</div>
+            ${u.description ? `<div class="muted small">${esc(u.description)}</div>` : ''}
+            <div class="upcoming-when">${icons.clock}<span><span class="upcoming-label">Date &amp; Time</span> ${esc(fmtSchedule(u.scheduledAt))}</span></div>
+          </div>
+          <span class="pill pill-violet">${esc(untilText(u.scheduledAt, now()))}</span>
+        </div>`).join('')
+      : `<div class="muted small">No upcoming quiz has been announced yet. The next quiz’s theme and date &amp; time will appear here as soon as the host schedules it.</div>`;
+    return `<section class="mt-24" data-upcoming-panel>
+      <div class="card elevated">
+        <div class="card-head"><h3 class="card-title">${icons.clock}<span>Upcoming Quiz</span></h3><span class="pill pill-idle">Quiz updates</span></div>
+        <div class="upcoming-list">${rows}</div>
+      </div>
+    </section>`;
+  }
   async function renderLanding() {
     const sum = liveSummary();
-    const key = [sum.live ? 1 : 0, sum.phase || '', sum.title || '', sum.participantCount || 0, sum.questionCount || 0, state.token ? 1 : 0, sum.endedAt || ''].join('|');
+    const upcoming = state.live && Array.isArray(state.live.upcoming)
+      ? state.live.upcoming
+      : (state.publicLive && Array.isArray(state.publicLive.upcoming) ? state.publicLive.upcoming : []);
+    const upcomingKey = upcoming.map((u) => `${u.id}@${u.scheduledAt}`).join(',');
+    const key = [sum.live ? 1 : 0, sum.phase || '', sum.title || '', sum.participantCount || 0, sum.questionCount || 0, state.token ? 1 : 0, sum.endedAt || '', upcomingKey].join('|');
     if (key === state.landingKey && view() && view().querySelector('[data-landing-key]')) return;
     state.landingKey = key;
 
@@ -576,16 +622,14 @@ export function createUserApp(root) {
     const primaryCta = state.token
       ? `<a class="btn btn-primary btn-lg" href="#/play">${inSession ? 'Join the live quiz' : 'Go to live quiz'} ${icons.play}</a>`
       : `<a class="btn btn-primary btn-lg" href="#/register">Register &amp; play ${icons.play}</a>`;
-    const secondaryCta = state.token
-      ? `<a class="btn btn-ghost btn-lg" href="#/leaderboard">${icons.trophy}<span>Leaderboard</span></a>`
-      : `<a class="btn btn-ghost btn-lg" href="#/login">I already play — log in</a>`;
+    const secondaryCta = `<a class="btn btn-ghost btn-lg" href="#/leaderboard">${icons.trophy}<span>Leaderboard</span></a>`;
 
     const banner = inSession
       ? `<section class="live-banner" data-slot-banner>
           <div class="row gap-8"><span class="pill pill-live"><span class="online-dot"></span>LIVE NOW</span></div>
           <div class="grow"><div class="bold" style="font-size:1.12rem">${esc(sum.title || 'Live quiz')}</div>
             <div class="muted small">${esc(phaseLabel(sum.phase))} · ${fmtNum(sum.participantCount || 0)} participant${(sum.participantCount || 0) === 1 ? '' : 's'} · ${fmtNum(sum.questionCount || 0)} question${(sum.questionCount || 0) === 1 ? '' : 's'}${state.live && state.live.joined ? ' · You are in this quiz' : ''}</div></div>
-          <a class="btn btn-primary" href="#/play">${state.token ? (state.live && state.live.joined ? 'Open quiz' : 'Join now') : 'Register to play'}</a>
+          <a class="btn btn-primary" href="${state.token ? '#/play' : '#/register'}">${state.token ? (state.live && state.live.joined ? 'Open quiz' : 'Join now') : 'Register to play'}</a>
         </section>`
       : sum.phase === 'ended' && sum.endedAt
         ? `<section class="live-banner"><div class="grow"><div class="bold" style="font-size:1.05rem">${esc(sum.title || 'Last quiz')} has finished</div>
@@ -593,7 +637,7 @@ export function createUserApp(root) {
            <a class="btn btn-ghost" href="#/leaderboard">See final leaderboard</a></section>`
         : `<section class="live-banner"><div class="grow"><div class="bold" style="font-size:1.05rem">No quiz is live right now</div>
            <div class="muted small">The host can start a quiz any moment. Register once and you are ready when it begins.</div></div>
-           <a class="btn btn-ghost" href="#/history">My past attempts</a></section>`;
+           ${state.token ? '<a class="btn btn-ghost" href="#/history">My past attempts</a>' : '<a class="btn btn-ghost" href="#/leaderboard">View leaderboard</a>'}</section>`;
 
     setView(`
       <div data-landing-key="${esc(key)}">
@@ -621,6 +665,7 @@ export function createUserApp(root) {
         </div>
       </section>
       ${banner}
+      ${upcomingPanelHtml(upcoming)}
       <section class="mt-24">
         <div class="eyebrow">Why players love it</div>
         <div class="grid grid-4 mt-8" style="margin-top:12px">
@@ -636,7 +681,7 @@ export function createUserApp(root) {
         <div class="grid grid-3" style="margin-top:12px">
           <div class="card"><div class="card-title">1. Register</div><div class="muted">Enter your name, surname, tehsil and mobile number. Verify the 6-digit OTP sent by SMS.</div></div>
           <div class="card"><div class="card-title">2. Play live</div><div class="muted">When the host opens a quiz, open the live screen and tap “Join”. Every question is timed.</div></div>
-          <div class="card"><div class="card-title">3. Track your record</div><div class="muted">See the leaderboard after each question, and your full attempt history and profile anytime.</div></div>
+          <div class="card"><div class="card-title">3. Track your record</div><div class="muted">Watch the leaderboard after each question. Log in to see your full attempt history and profile.</div></div>
         </div>
       </section>
       </div>`);
@@ -1318,8 +1363,16 @@ export function createUserApp(root) {
 
   /* ---------------------------------- leaderboard page ---------------------------------- */
   async function renderLeaderboard() {
-    if (!state.live) await refreshLive();
-    const live = state.live;
+    let live;
+    if (state.token) {
+      if (!state.live) await refreshLive();
+      live = state.live;
+    } else {
+      if (!state.publicLive) {
+        try { state.publicLive = await api.get('/api/live/public', { token: null }); } catch { state.publicLive = null; }
+      }
+      live = state.publicLive;
+    }
     const s = live && live.session;
     const key = s ? `lbpage|${s.id}|${live.phase}|${s.currentQuestionIndex}|${live.leaderboard.map((r) => `${r.rank}:${r.score}`).join(',')}|${live.podium.length}|${live.join ? '' : ''}${state.token ? 1 : 0}` : 'lbpage|none';
     if (key === state.lbKey && view() && view().querySelector('[data-lb-page]')) return;
@@ -1335,7 +1388,7 @@ export function createUserApp(root) {
     const titleByPhase = { join: 'Waiting for the quiz to start', lobby: 'Lobby', countdown: 'Quiz starting…', question: 'Question in progress', leaderboard: 'Leaderboard', ended: 'Final leaderboard' };
     const activeQ = s.currentQuestionIndex >= 0 ? s.currentQuestionIndex + 1 : 0;
     setView(`<div data-lb-page="${esc(key)}">
-      ${pageHead(s.title, `${phaseLabel(live.phase)}${activeQ ? ` · Question ${activeQ} of ${s.totalQuestions}` : ` · ${s.totalQuestions} questions`} · ${fmtNum(s.participantCount)} players`, `${live.phase === 'ended' ? '' : `<a class="btn btn-primary" href="#/play">${live.joined ? 'Open quiz' : 'Join quiz'}</a>`}`)}
+      ${pageHead(s.title, `${phaseLabel(live.phase)}${activeQ ? ` · Question ${activeQ} of ${s.totalQuestions}` : ` · ${s.totalQuestions} questions`} · ${fmtNum(s.participantCount)} players`, `${live.phase === 'ended' ? '' : (state.token ? `<a class="btn btn-primary" href="#/play">${live.joined ? 'Open quiz' : 'Join quiz'}</a>` : `<a class="btn btn-primary" href="#/register">Register to play</a>`)}`)}
       ${live.phase === 'ended' && live.podium.length ? `<div class="card elevated"><div class="card-head"><div class="card-title">${icons.trophy}<span>Winners</span></div><span class="pill pill-violet">Top ${fmtNum(live.podium.length)}</span></div>${podiumHtml(live.podium)}</div>` : ''}
       ${showBoard && live.leaderboard.length
         ? leaderboardCardHtml(live, { title: live.phase === 'ended' ? 'Final leaderboard' : 'Live leaderboard' })

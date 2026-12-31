@@ -779,14 +779,24 @@ export function createAdminApp(root) {
     }));
   }
 
+  function toLocalInput(ms) {
+    if (!ms) return '';
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
   function quizCardHtml(q) {
     const count = q.questionCount || 0;
+    const soon = q.scheduledAt && q.scheduledAt > Date.now();
     return `<section class="card">
-      <div class="card-head"><h3 class="card-title">${esc(q.title)}</h3><span class="pill ${count ? 'pill-live' : 'pill-idle'}">${fmtNum(count)} question${count === 1 ? '' : 's'}</span></div>
+      <div class="card-head"><h3 class="card-title">${esc(q.title)}</h3><span class="pill ${soon ? 'pill-violet' : count ? 'pill-live' : 'pill-idle'}">${soon ? `Upcoming · ${esc(fmtDateTime(q.scheduledAt))}` : `${fmtNum(count)} question${count === 1 ? '' : 's'}`}</span></div>
       <p class="muted small">${esc(q.description || 'No description.')}</p>
-      <div class="grid grid-3 mt-16">
+      <div class="grid grid-2 mt-16">
         <div class="stat"><div class="stat-label">Total points</div><div class="stat-value">${fmtNum(q.totalPoints || 0)}</div></div>
         <div class="stat"><div class="stat-label">Default timer</div><div class="stat-value">${fmtNum(q.defaultTimerSeconds || 0)}s</div></div>
+        <div class="stat"><div class="stat-label">Upcoming date &amp; time</div><div class="stat-value small">${q.scheduledAt ? esc(fmtDateTime(q.scheduledAt)) : 'Not scheduled'}</div></div>
         <div class="stat"><div class="stat-label">Updated</div><div class="stat-value small">${esc(fmtDate(q.updatedAt || q.createdAt))}</div></div>
       </div>
       <div class="action-row mt-16">
@@ -810,7 +820,7 @@ export function createAdminApp(root) {
       if (!state.quizDraft || state.quizDraft.id !== null) {
         state.quizDraft = {
           id: null, key: 'new',
-          quiz: { title: '', description: '', defaultTimerSeconds: 30, countdownSeconds: 5, questions: [] }
+          quiz: { title: '', description: '', defaultTimerSeconds: 30, countdownSeconds: 5, scheduledAt: null, questions: [] }
         };
       }
       renderQuizEditor(el, state.quizDraft);
@@ -859,16 +869,17 @@ export function createAdminApp(root) {
       <section class="card">
         <div class="card-head"><h3 class="card-title">${icons.edit} Quiz details</h3>${draft.id ? '<span class="pill pill-live">Saved</span>' : '<span class="pill pill-warn">Not saved yet</span>'}</div>
         <form id="quizDetailsForm" class="form" novalidate>
-          <label class="field"><span>Title</span><input class="input" name="title" maxlength="120" required value="${esc(quiz.title || '')}" placeholder="e.g. General Knowledge Grand Quiz" /></label>
-          <label class="field"><span>Description</span><textarea class="input" name="description" rows="2" maxlength="500" placeholder="Shown to participants in the lobby">${esc(quiz.description || '')}</textarea></label>
+          <label class="field"><span>Quiz theme / title</span><input class="input" name="title" maxlength="120" required value="${esc(quiz.title || '')}" placeholder="e.g. General Knowledge Grand Quiz" /></label>
+          <label class="field"><span>Description</span><textarea class="input" name="description" rows="2" maxlength="500" placeholder="Shown in the lobby and on the public upcoming quiz panel">${esc(quiz.description || '')}</textarea></label>
           <div class="grid grid-2">
             <label class="field"><span>Default timer per question (seconds)</span><input class="input" name="defaultTimerSeconds" type="number" min="5" max="300" value="${esc(quiz.defaultTimerSeconds ?? 30)}" /></label>
             <label class="field"><span>Pre-quiz countdown (seconds)</span><input class="input" name="countdownSeconds" type="number" min="0" max="120" value="${esc(quiz.countdownSeconds ?? 5)}" /></label>
           </div>
+          <label class="field"><span>Upcoming quiz date &amp; time (optional)</span><input class="input" name="scheduledAt" type="datetime-local" value="${esc(toLocalInput(quiz.scheduledAt))}" /></label>
           <div class="form-error" role="alert"></div>
           <div class="action-row"><button class="btn btn-primary" type="submit">${icons.check}<span>${draft.id ? 'Save details' : 'Create quiz'}</span></button></div>
         </form>
-        <div class="hint">Each question can override the default timer (5–300 seconds).</div>
+        <div class="hint">Each question can override the default timer (5–300 seconds). A future date &amp; time above shows this quiz in the public “Upcoming Quiz” panel with its theme; clear the field to remove it.</div>
       </section>
       <section class="card">
         <div class="card-head">
@@ -888,13 +899,17 @@ export function createAdminApp(root) {
     const form = el.querySelector('#quizDetailsForm');
     form.addEventListener('submit', (e) => {
       e.preventDefault();
+      const schedRaw = form.scheduledAt.value.trim();
+      const schedMs = schedRaw ? new Date(schedRaw).getTime() : null;
       const payload = {
         title: form.title.value.trim(),
         description: form.description.value.trim(),
         defaultTimerSeconds: Number(form.defaultTimerSeconds.value),
-        countdownSeconds: Number(form.countdownSeconds.value)
+        countdownSeconds: Number(form.countdownSeconds.value),
+        scheduledAt: schedMs
       };
-      if (payload.title.length < 3) { setFormError(form, 'Quiz title must be at least 3 characters.'); return; }
+      if (payload.title.length < 3) { setFormError(form, 'Quiz theme must be at least 3 characters.'); return; }
+      if (schedRaw && !Number.isFinite(schedMs)) { setFormError(form, 'Enter a valid upcoming date & time, or leave the field blank.'); return; }
       const btn = form.querySelector('button[type=submit]');
       withBusy(btn, async () => {
         try {

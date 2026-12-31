@@ -624,3 +624,12 @@ table.table td.mono, table.table th.mono { font-variant-numeric: tabular-nums; }
 .otp-digit { width: 2.6em !important; text-align: center; font-size: 1.25rem !important; font-weight: 800; padding: 10px 4px !important; }
 .user-chip-name { font-weight: 700; font-size: 0.9rem; }
 .mock-q-text { font-weight: 700; }
+
+/* ---------- Upcoming quiz panel ---------- */
+.upcoming-list { display: flex; flex-direction: column; gap: 10px; }
+.upcoming-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.035); }
+.upcoming-main { flex: 1 1 auto; min-width: 0; }
+.upcoming-label { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); font-weight: 700; }
+.upcoming-theme { font-size: 1.08rem; font-weight: 800; overflow-wrap: anywhere; }
+.upcoming-when { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 0.9rem; flex-wrap: wrap; }
+@media (max-width: 560px) { .upcoming-item { flex-wrap: wrap; } }
