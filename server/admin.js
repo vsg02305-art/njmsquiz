@@ -26,11 +26,16 @@ import {
   normalizeText,
   createSession,
   startSession,
+  stopSession,
   tickSession,
   revealCurrentQuestion,
   nextQuestion,
   endSession,
-  buildLeaderboard
+  normalizeTimeline,
+  normalizeBackgroundMusic,
+  ensureTimeline,
+  buildLeaderboard,
+  QuizError
 } from './quiz.js';
 import { addAdminClient, safeWrite } from './hub.js';
 
@@ -50,6 +55,16 @@ const VIDEO_TYPES = {
   'video/webm': 'webm',
   'video/quicktime': 'mov',
   'video/ogg': 'ogv'
+};
+const AUDIO_TYPES = {
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'audio/ogg': 'ogg',
+  'audio/aac': 'aac'
 };
 
 function removeLogoFile(url) {
@@ -1020,6 +1035,56 @@ export function registerAdminApi(app) {
     })
   );
 
+  app.put(
+    '/api/admin/sessions/:id/timeline',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const db = store.db();
+      const session = requireSession(db, req.params.id);
+      if (!['lobby', 'stopped'].includes(session.status)) {
+        throw new ApiError('Stop the quiz control before editing the timeline.', 409);
+      }
+      session.timeline = normalizeTimeline(session, req.body?.items);
+      if (session.status === 'lobby') {
+        session.currentTimelineIndex = -1;
+        session.currentQuestionIndex = -1;
+      }
+      store.markDirty();
+      schedulePush();
+      res.json({ session: adminSessionDetail(session, db) });
+    })
+  );
+
+  app.put(
+    '/api/admin/sessions/:id/music',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const db = store.db();
+      const session = requireSession(db, req.params.id);
+      session.backgroundMusic = normalizeBackgroundMusic(req.body || {}, session.backgroundMusic || {});
+      if (session.backgroundMusic.playing && !session.backgroundMusic.url) {
+        throw new ApiError('Upload or paste a background music file first.', 400);
+      }
+      session.musicStartedAt = session.backgroundMusic.playing ? Date.now() : null;
+      store.markDirty();
+      schedulePush();
+      res.json({ session: adminSessionDetail(session, db) });
+    })
+  );
+
+  app.post(
+    '/api/admin/sessions/:id/stop',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const db = store.db();
+      const session = requireSession(db, req.params.id);
+      stopSession(session, Date.now());
+      store.markDirty();
+      schedulePush();
+      res.json({ session: adminSessionDetail(session, db) });
+    })
+  );
+
   app.post(
     '/api/admin/sessions/:id/reveal',
     requireAdmin,
@@ -1419,9 +1484,12 @@ export function registerAdminApi(app) {
       } else if (VIDEO_TYPES[mime]) {
         kind = 'video';
         ext = VIDEO_TYPES[mime];
+      } else if (AUDIO_TYPES[mime]) {
+        kind = 'audio';
+        ext = AUDIO_TYPES[mime];
       } else {
         throw new ApiError(
-          'Unsupported file type. Upload an image (JPG, PNG, WEBP, GIF) or a video (MP4, WEBM, MOV, OGV).',
+          'Unsupported file type. Upload an image (JPG, PNG, WEBP, GIF), video (MP4, WEBM, MOV, OGV) or audio (MP3, WAV, M4A, OGG, AAC).',
           400
         );
       }
