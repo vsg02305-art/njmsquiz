@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { store, DATA_DIR } from './store.js';
+import { store, DATA_DIR, UPLOADS_DIR } from './store.js';
 import { registerApi } from './api.js';
 import { registerAdminApi } from './admin.js';
 import { errorHandler } from './http.js';
@@ -49,6 +49,16 @@ export function createApp() {
   app.use('/api', (req, res) => {
     res.status(404).json({ error: 'Not found.' });
   });
+
+  app.use(
+    '/uploads',
+    express.static(UPLOADS_DIR, {
+      fallthrough: false,
+      setHeaders(res) {
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+      }
+    })
+  );
 
   app.use(
     express.static(PUBLIC_DIR, {

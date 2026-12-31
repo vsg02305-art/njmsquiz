@@ -92,6 +92,7 @@ export function adminSessionDetail(session, db = store.db()) {
     })),
     hasNextQuestion: session.currentQuestionIndex + 1 < session.questions.length,
     leaderboard,
+    finalLeaderboard: session.finalLeaderboard || null,
     questionResult: q ? session.questionResults?.[q.id] || null : null
   };
 }
