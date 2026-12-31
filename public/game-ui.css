@@ -30,15 +30,15 @@ body {
 /* ---------- NJMS Quiz Up logo ---------- */
 .brand-logo {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 40px; height: 40px; padding: 0; background: transparent; border-radius: 12px;
+  width: 58px; height: 40px; padding: 0; background: transparent; border-radius: 8px;
   box-shadow: none; overflow: visible;
 }
-.brand-logo .logo-svg, .logo-svg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 4px 12px rgba(217, 255, 0, 0.30)); }
+.brand-logo .logo-svg, .logo-svg { width: 100%; height: 100%; display: block; }
 .brand-name em { font-style: normal; color: var(--saffron); }
-.dash-brand .brand-logo { width: 34px; height: 34px; }
-.logo-img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 9px; filter: none; }
+.dash-brand .brand-logo { width: 50px; height: 34px; }
+.logo-img { width: 100%; height: 100%; object-fit: contain; display: block; border-radius: inherit; filter: none; }
 .logo-settings { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 10px; }
-.logo-preview { width: 64px; height: 64px; flex: 0 0 auto; }
+.logo-preview { width: 120px; height: 80px; flex: 0 0 auto; }
 .logo-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 
 /* ---------- admin ads cards ---------- */
@@ -156,7 +156,7 @@ body {
 
 /* ---------- mobile polish ---------- */
 @media (max-width: 640px) {
-  .brand-logo { width: 34px; height: 34px; }
+  .brand-logo { width: 50px; height: 34px; }
   .btn { min-height: 42px; }
   .btn-sm { min-height: 36px; }
   .card { border-radius: 16px; }

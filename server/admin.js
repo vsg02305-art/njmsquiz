@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
-import { store, UPLOADS_DIR, newId } from './store.js';
+import { store, UPLOADS_DIR, newId, DEFAULT_LOGO_URL } from './store.js';
 import { adminToken, adminCredentials, checkAdminCredentials } from './auth.js';
 import { ApiError, wrap, requireAdmin, streamAdminAuth, rateLimit } from './http.js';
 import {
@@ -1455,10 +1455,10 @@ export function registerAdminApi(app) {
     wrap(async (req, res) => {
       const db = store.db();
       removeLogoFile(db.config.logoUrl || '');
-      db.config.logoUrl = '';
+      db.config.logoUrl = DEFAULT_LOGO_URL;
       store.markDirty();
       schedulePush();
-      res.json({ logoUrl: '' });
+      res.json({ logoUrl: DEFAULT_LOGO_URL });
     })
   );
 

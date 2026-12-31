@@ -723,9 +723,13 @@ test('broadcasts, ads with image upload and live public summary', async () => {
   assert.equal(r.json.counts.users, 2);
 });
 
-test('custom portal logo upload, exposure in meta/live state and removal', async () => {
+test('default badge logo, custom portal logo upload, exposure in meta/live state and removal', async () => {
+  const defaultLogoUrl = '/assets/njms-quiz-up-badge.png';
   let r = await call('/api/meta');
-  assert.equal(r.json.logoUrl, '');
+  assert.equal(r.json.logoUrl, defaultLogoUrl);
+  const defaultLogo = await fetch(base + defaultLogoUrl);
+  assert.equal(defaultLogo.status, 200);
+  assert.match(defaultLogo.headers.get('content-type'), /image\/png/);
 
   const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
   const fd = new FormData();
@@ -759,9 +763,11 @@ test('custom portal logo upload, exposure in meta/live state and removal', async
 
   r = await call('/api/admin/logo', { method: 'DELETE', token: ctx.adminToken });
   assert.equal(r.status, 200);
-  assert.equal(r.json.logoUrl, '');
+  assert.equal(r.json.logoUrl, defaultLogoUrl);
   r = await call('/api/meta');
-  assert.equal(r.json.logoUrl, '');
+  assert.equal(r.json.logoUrl, defaultLogoUrl);
+  const restored = await fetch(base + defaultLogoUrl);
+  assert.equal(restored.status, 200);
   const gone = await fetch(base + logoUrl);
   assert.equal(gone.status, 404);
 });

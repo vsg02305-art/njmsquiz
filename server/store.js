@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 
 export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+export const DEFAULT_LOGO_URL = '/assets/njms-quiz-up-badge.png';
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 function defaults() {
@@ -15,7 +16,7 @@ function defaults() {
     ads: [],
     notifications: [],
     otps: [],
-    config: { winnersCount: 5, logoUrl: '', activeSessionId: null, activeAdId: null, activeAdStartedAt: null },
+    config: { winnersCount: 5, logoUrl: DEFAULT_LOGO_URL, activeSessionId: null, activeAdId: null, activeAdStartedAt: null },
     secret: null
   };
 }
@@ -39,6 +40,7 @@ class Store {
     const base = defaults();
     this.data = { ...base, ...(parsed || {}) };
     this.data.config = { ...base.config, ...(this.data.config || {}) };
+    if (!this.data.config.logoUrl) this.data.config.logoUrl = DEFAULT_LOGO_URL;
     for (const key of ['users', 'quizzes', 'sessions', 'broadcasts', 'ads', 'notifications', 'otps']) {
       if (!Array.isArray(this.data[key])) this.data[key] = [];
     }
