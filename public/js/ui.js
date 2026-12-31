@@ -25,6 +25,13 @@ export const quizLogo = `<svg class="logo-svg" viewBox="0 0 64 64" role="img" ar
   <circle cx="50" cy="52" r="2.4" fill="#121212"/>
 </svg>`;
 
+// Custom logo uploaded from the admin panel, falling back to the built-in badge.
+export function brandLogo(logoUrl) {
+  const src = String(logoUrl || '').trim();
+  if (!src) return quizLogo;
+  return `<img class="logo-svg logo-img" src="${esc(src)}" alt="NJMS Quiz Up logo" />`;
+}
+
 const P = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
 export const icons = {
   play: `<svg class="icon" viewBox="0 0 24 24" ${P}><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>`,

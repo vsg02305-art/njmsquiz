@@ -36,6 +36,10 @@ body {
 .brand-logo .logo-svg, .logo-svg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 4px 12px rgba(217, 255, 0, 0.30)); }
 .brand-name em { font-style: normal; color: var(--saffron); }
 .dash-brand .brand-logo { width: 34px; height: 34px; }
+.logo-img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 9px; filter: none; }
+.logo-settings { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 10px; }
+.logo-preview { width: 64px; height: 64px; flex: 0 0 auto; }
+.logo-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 
 /* ---------- admin ads cards ---------- */
 .ad-thumb { position: relative; overflow: hidden; border-radius: 14px; background: #1c1c1c; aspect-ratio: 16 / 8; display: flex; align-items: center; justify-content: center; }

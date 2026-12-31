@@ -5,7 +5,7 @@ import {
 import {
   esc, icons, toast, openModal, confirmDialog, spinnerBox, emptyBox,
   setFormError, withBusy, typeLabel, fmtNum, fmtDate, fmtDateTime,
-  fmtResponseMs, fullName, quizLogo
+  fmtResponseMs, fullName, brandLogo
 } from './ui.js';
 
 // All admin requests authenticate with the admin token.
@@ -14,7 +14,9 @@ const adm = {
   post: (path, body) => api.post(path, body ?? {}, { admin: true }),
   put: (path, body) => api.put(path, body ?? {}, { admin: true }),
   del: (path) => api.del(path, { admin: true }),
-  upload: (file) => api.upload('/api/admin/upload', file, { admin: true })
+  upload: (file) => api.upload('/api/admin/upload', file, { admin: true }),
+  uploadLogo: (file) => api.upload('/api/admin/logo', file, { admin: true }),
+  removeLogo: () => api.del('/api/admin/logo', { admin: true })
 };
 
 const NAV = [
@@ -131,6 +133,7 @@ export function createAdminApp(root) {
     notifications: null,
     noteKind: 'message',
     config: null,
+    logoUrl: '',
     lobbyVideoDraft: null,  // { sessionId, value }
     disposed: false
   };
@@ -316,12 +319,26 @@ export function createAdminApp(root) {
   }
 
   // ---------- render entry ----------
+  let metaLogoLoaded = false;
+  function setLogo(url) {
+    state.logoUrl = url || '';
+    root.querySelectorAll('.brand-logo').forEach((node) => { node.innerHTML = brandLogo(state.logoUrl); });
+  }
+  async function loadMetaLogo() {
+    if (metaLogoLoaded) return;
+    metaLogoLoaded = true;
+    try {
+      const meta = await api.get('/api/meta', { token: null });
+      setLogo(meta?.logoUrl || '');
+    } catch { metaLogoLoaded = false; }
+  }
   function renderLogin(message) {
     stopLive();
+    loadMetaLogo();
     root.innerHTML = `
     <div class="auth-wrap">
       <div class="auth-card">
-        <div class="brand"><div class="brand-mark">${icons.bolt}</div><div class="brand-name">NJMS Quiz Up</div></div>
+        <div class="brand"><div class="brand-mark brand-logo">${brandLogo(state.logoUrl)}</div><div class="brand-name">NJMS Quiz Up</div></div>
         <h2 class="auth-title">Host panel sign in</h2>
         <p class="auth-sub">Set up quizzes, run the live quiz and control what participants see.</p>
         ${message ? `<div class="form-error show" role="alert">${esc(message)}</div>` : ''}
@@ -363,6 +380,10 @@ export function createAdminApp(root) {
     if (bootInFlight) return;
     bootInFlight = true;
     try {
+      try {
+        const meta = await api.get('/api/meta', { token: null });
+        state.logoUrl = meta?.logoUrl || '';
+      } catch { /* logo is optional */ }
       const me = await adm.get('/api/admin/me');
       state.me = { username: me.username, usingDefaultPassword: Boolean(me.usingDefaultPassword) };
       ensureLive();
@@ -404,7 +425,7 @@ export function createAdminApp(root) {
     root.innerHTML = `
     <div class="dash">
       <aside class="dash-side">
-        <a class="dash-brand" href="#/admin/console"><span class="brand-mark brand-logo">${quizLogo}</span><span class="dash-brand-text"><strong>NJMS Quiz Up</strong><small>host panel</small></span></a>
+        <a class="dash-brand" href="#/admin/console"><span class="brand-mark brand-logo">${brandLogo(state.logoUrl)}</span><span class="dash-brand-text"><strong>NJMS Quiz Up</strong><small>host panel</small></span></a>
         <nav class="dash-nav" aria-label="Host panel">
           ${NAV.map((n) => `<a class="dash-nav-item${r.view === n.key || (r.view === 'quizzes' && n.key === 'quizzes') ? ' active' : ''}" href="#/admin/${n.key}">${icons[n.icon]}<span>${esc(n.label)}</span></a>`).join('')}
         </nav>
@@ -1977,6 +1998,18 @@ export function createAdminApp(root) {
         <div class="hint">Applies to the live leaderboard, the final results screen and the podium highlight.</div>
       </section>
       <section class="card">
+        <div class="card-head"><h3 class="card-title">${icons.image} Portal logo</h3></div>
+        <div class="logo-settings">
+          <span class="brand-mark brand-logo logo-preview">${brandLogo(cfg.logoUrl || state.logoUrl || '')}</span>
+          <div class="logo-actions">
+            <button class="btn btn-ghost" type="button" id="logoPick">${icons.upload}<span>Upload new logo</span></button>
+            <input type="file" id="logoFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+            ${cfg.logoUrl ? `<button class="btn btn-danger btn-ghost" type="button" id="logoRemove">${icons.trash}<span>Remove custom logo</span></button>` : ''}
+          </div>
+        </div>
+        <div class="hint">PNG, JPG, WEBP or GIF up to 25 MB. Square images look best. The logo appears in the participant portal header, the host panel and the sign-in screen; removing it restores the default NJMS Quiz Up badge.</div>
+      </section>
+      <section class="card">
         <div class="card-head"><h3 class="card-title">${icons.shield} Host account</h3></div>
         <div class="kv-row"><span class="muted">Username</span><span class="mono">${esc(state.me?.username || 'admin')}</span></div>
         <div class="muted small mt-8">The host username and password are configured with the <span class="mono">ADMIN_USERNAME</span> and <span class="mono">ADMIN_PASSWORD</span> environment variables. Changing them requires a redeploy.</div>
@@ -1998,6 +2031,38 @@ export function createAdminApp(root) {
           toast('Settings saved.', 'success');
           paintView();
         } catch (err) { setFormError(form, err?.message || 'Could not save settings.'); }
+      });
+    });
+
+    const logoPick = el.querySelector('#logoPick');
+    const logoFile = el.querySelector('#logoFile');
+    logoPick?.addEventListener('click', () => logoFile?.click());
+    logoFile?.addEventListener('change', () => {
+      const file = logoFile.files && logoFile.files[0];
+      if (!file) return;
+      withBusy(logoPick, async () => {
+        try {
+          const d = await adm.uploadLogo(file);
+          state.config = { ...(state.config || {}), logoUrl: d.logoUrl || '' };
+          setLogo(d.logoUrl || '');
+          toast('Logo updated.', 'success');
+          paintView();
+        } catch (err) {
+          toast(err?.message || 'Could not upload the logo.', 'danger');
+          logoFile.value = '';
+        }
+      });
+    });
+    el.querySelector('#logoRemove')?.addEventListener('click', (e) => {
+      const btn = e.currentTarget;
+      withBusy(btn, async () => {
+        try {
+          const d = await adm.removeLogo();
+          state.config = { ...(state.config || {}), logoUrl: d.logoUrl || '' };
+          setLogo(d.logoUrl || '');
+          toast('Custom logo removed — default badge restored.', 'success');
+          paintView();
+        } catch (err) { toast(err?.message || 'Could not remove the logo.', 'danger'); }
       });
     });
   }

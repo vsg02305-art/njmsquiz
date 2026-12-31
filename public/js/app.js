@@ -4,7 +4,7 @@ import {
 } from './api.js';
 import {
   esc, icons, initials, fullName, fmtNum, fmtDate, fmtDateTime, fmtResponseMs,
-  toast, confirmDialog, spinnerBox, emptyBox, typeLabel, quizLogo
+  toast, confirmDialog, spinnerBox, emptyBox, typeLabel, brandLogo
 } from './ui.js';
 
 const OTP_KEY = 'njms.otp.pending';
@@ -117,6 +117,16 @@ export function createUserApp(root) {
   }
 
   /* ---------------------------------- shell ---------------------------------- */
+  function currentLogoUrl() {
+    return state.meta?.logoUrl || state.live?.logoUrl || state.publicLive?.logoUrl || '';
+  }
+  function applyBrandLogo() {
+    const url = currentLogoUrl();
+    if (state.lastBrandLogo === url) return;
+    state.lastBrandLogo = url;
+    const el = root.querySelector('.brand-logo');
+    if (el) el.innerHTML = brandLogo(url);
+  }
   function topbarHtml() {
     const path = currentPath();
     const active = (href, exact) => (exact ? path === href : (path === href || (href !== '/' && path.startsWith(href)))) ? ' active' : '';
@@ -130,7 +140,7 @@ export function createUserApp(root) {
          <button class="btn btn-ghost btn-sm" type="button" data-logout>${icons.logout}<span>Sign out</span></button>`
       : `<a class="btn btn-ghost btn-sm" href="#/login">Log in</a><a class="btn btn-primary btn-sm" href="#/register">Register</a>`;
     return `<header class="topbar"><div class="topbar-inner">
-      <a class="brand" href="#/"><span class="brand-mark brand-logo">${quizLogo}</span><span class="brand-name">NJMS <em>Quiz Up</em></span></a>
+      <a class="brand" href="#/"><span class="brand-mark brand-logo">${brandLogo(currentLogoUrl())}</span><span class="brand-name">NJMS <em>Quiz Up</em></span></a>
       <nav class="nav">
         <a class="nav-link${active('/', true)}" href="#/"><span class="online-dot${liveOn ? '' : ' hidden'}" data-nav-live-dot></span>Live Quiz</a>
         <a class="nav-link${active('/leaderboard')}" href="#/leaderboard">Leaderboard</a>
@@ -150,6 +160,7 @@ export function createUserApp(root) {
   }
   function ensureShell() {
     root.innerHTML = `${topbarHtml()}<main class="page"><div id="view"></div></main>${footerHtml()}`;
+    state.lastBrandLogo = currentLogoUrl();
     state.els.view = document.getElementById('view');
     const logoutBtn = root.querySelector('[data-logout]');
     if (logoutBtn) logoutBtn.addEventListener('click', () => doLogout(false));
@@ -208,6 +219,7 @@ export function createUserApp(root) {
     try {
       const data = await api.get('/api/live/state');
       state.live = data;
+      applyBrandLogo();
       state.offset = (Number(data.serverTime) || Date.now()) - Date.now();
       if (Array.isArray(data.notifications)) applyNotifications({ notifications: data.notifications, serverTime: data.serverTime });
       return data;
@@ -219,6 +231,7 @@ export function createUserApp(root) {
   function applyLive(next) {
     if (!next || state.destroyed) return;
     state.live = next;
+    applyBrandLogo();
     state.offset = (Number(next.serverTime) || Date.now()) - Date.now();
     if (Array.isArray(next.notifications)) applyNotifications({ notifications: next.notifications, serverTime: next.serverTime });
     const liveOn = Boolean(next.session && next.phase !== 'ended' && next.phase !== 'idle');
@@ -237,6 +250,7 @@ export function createUserApp(root) {
       try {
         const pl = await api.get('/api/live/public', { token: null });
         state.publicLive = pl;
+        applyBrandLogo();
         const path = currentPath();
         if (path === '/') renderLanding();
         else if (path === '/leaderboard') renderLeaderboard();

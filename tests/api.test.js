@@ -723,6 +723,49 @@ test('broadcasts, ads with image upload and live public summary', async () => {
   assert.equal(r.json.counts.users, 2);
 });
 
+test('custom portal logo upload, exposure in meta/live state and removal', async () => {
+  let r = await call('/api/meta');
+  assert.equal(r.json.logoUrl, '');
+
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const fd = new FormData();
+  fd.append('file', new Blob([png], { type: 'image/png' }), 'logo.png');
+  assert.equal((await call('/api/admin/logo', { method: 'POST', body: fd })).status, 401);
+
+  r = await call('/api/admin/logo', { method: 'POST', token: ctx.adminToken, body: fd });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.match(r.json.logoUrl, /^\/uploads\/logo_[A-Za-z0-9_-]+\.png$/);
+  const logoUrl = r.json.logoUrl;
+
+  const fileRes = await fetch(base + logoUrl);
+  assert.equal(fileRes.status, 200);
+  assert.match(fileRes.headers.get('content-type'), /image\/png/);
+
+  r = await call('/api/meta');
+  assert.equal(r.json.logoUrl, logoUrl);
+  r = await call('/api/live/public');
+  assert.equal(r.json.logoUrl, logoUrl);
+  r = await call('/api/admin/state', { token: ctx.adminToken });
+  assert.equal(r.json.logoUrl, logoUrl);
+  r = await call('/api/admin/config', { token: ctx.adminToken });
+  assert.equal(r.json.logoUrl, logoUrl);
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.logoUrl, logoUrl);
+
+  const badFd = new FormData();
+  badFd.append('file', new Blob(['hello'], { type: 'text/plain' }), 'note.txt');
+  r = await call('/api/admin/logo', { method: 'POST', token: ctx.adminToken, body: badFd });
+  assert.equal(r.status, 400);
+
+  r = await call('/api/admin/logo', { method: 'DELETE', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.logoUrl, '');
+  r = await call('/api/meta');
+  assert.equal(r.json.logoUrl, '');
+  const gone = await fetch(base + logoUrl);
+  assert.equal(gone.status, 404);
+});
+
 test('upcoming quiz schedule is published on the public page; history, profile require login', async () => {
   const future = Date.now() + 3 * 24 * 60 * 60 * 1000;
   let r = await call('/api/admin/quizzes', {
