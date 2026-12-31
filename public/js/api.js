@@ -103,14 +103,32 @@ export const api = {
   }
 };
 
-/** Open an SSE stream authenticated with the bearer token as a query parameter. */
-export function openStream(path, { admin = false, token, onEvent, onStatus } = {}) {
+/**
+ * Open an SSE stream authenticated with the bearer token as a query parameter.
+ * `events` maps named SSE events (e.g. { state: fn, broadcast: fn }) to handlers.
+ */
+export function openStream(path, { admin = false, token, events = {}, onEvent, onStatus } = {}) {
   const authToken = token !== undefined ? token : (admin ? getAdminToken() : getUserToken());
   if (!authToken || typeof EventSource === 'undefined') return null;
   const url = buildUrl(path, { token: authToken });
   const es = new EventSource(url, { withCredentials: true });
   es.onopen = () => { if (onStatus) onStatus('open'); };
   es.onerror = () => { if (onStatus) onStatus('error'); };
-  if (onEvent) es.onmessage = (ev) => { try { onEvent(JSON.parse(ev.data), ev.type || 'message'); } catch { /* ignore */ } };
+  const parse = (ev) => {
+    try { return JSON.parse(ev.data); } catch { return null; }
+  };
+  if (onEvent) {
+    es.onmessage = (ev) => {
+      const data = parse(ev);
+      if (data !== null) onEvent(data, ev.type || 'message');
+    };
+  }
+  for (const [name, handler] of Object.entries(events)) {
+    if (typeof handler !== 'function') continue;
+    es.addEventListener(name, (ev) => {
+      const data = parse(ev);
+      if (data !== null) handler(data, name);
+    });
+  }
   return es;
 }
