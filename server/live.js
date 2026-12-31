@@ -108,6 +108,8 @@ export function adminSessionDetail(session, db = store.db()) {
   const leaderboard = session.status === 'ended' && session.finalLeaderboard
     ? session.finalLeaderboard
     : buildLeaderboard(session);
+  const timeline = Array.isArray(session.timeline) && session.timeline.length ? session.timeline : [];
+  const currentTimelineSegment = session.currentTimelineIndex >= 0 ? timeline[session.currentTimelineIndex] || null : null;
   return {
     id: session.id,
     quizId: session.quizId,
@@ -121,6 +123,13 @@ export function adminSessionDetail(session, db = store.db()) {
     phaseStartedAt: session.phaseStartedAt,
     phaseEndsAt: session.phaseEndsAt,
     videoUrl: session.videoUrl || null,
+    currentTimelineIndex: session.currentTimelineIndex ?? -1,
+    currentTimelineSegment,
+    timeline,
+    backgroundMusic: session.backgroundMusic || { url: '', title: 'Background music', playing: false, loop: true, volume: 0.35 },
+    musicStartedAt: session.musicStartedAt || null,
+    stoppedAt: session.stoppedAt || null,
+    stoppedFromStatus: session.stoppedFromStatus || null,
     createdAt: session.createdAt,
     startedAt: session.startedAt,
     endedAt: session.endedAt,
@@ -138,6 +147,7 @@ export function adminSessionDetail(session, db = store.db()) {
       timerSeconds: x.timerSeconds
     })),
     hasNextQuestion: session.currentQuestionIndex + 1 < session.questions.length,
+    hasNextTimeline: (session.currentTimelineIndex ?? -1) + 1 < timeline.length,
     leaderboard,
     finalLeaderboard: session.finalLeaderboard || null,
     questionResult: q ? session.questionResults?.[q.id] || null : null
@@ -195,6 +205,8 @@ export function userLiveState(userId) {
   else if (session.status === 'lobby') phase = joined ? 'lobby' : 'join';
   else if (session.status === 'question') phase = joined ? 'question' : 'join';
   else if (session.status === 'leaderboard') phase = joined ? 'leaderboard' : 'join';
+  else if (session.status === 'video') phase = joined ? 'video' : 'join';
+  else if (session.status === 'stopped') phase = joined ? 'stopped' : 'join';
   else phase = joined ? 'countdown' : 'join';
 
   if (phase === 'join') {
@@ -212,6 +224,7 @@ export function userLiveState(userId) {
         onlineCount: session.participants.filter((p) => isOnline(p.userId)).length,
         totalQuestions: session.questions.length,
         currentQuestionIndex: session.currentQuestionIndex,
+        currentTimelineIndex: session.currentTimelineIndex ?? -1,
         phaseEndsAt: session.phaseEndsAt,
         timerSeconds: q ? questionTimerSeconds(session, q) : session.defaultTimerSeconds,
         countdownSeconds: session.countdownSeconds,
@@ -315,11 +328,17 @@ export function userLiveState(userId) {
       onlineCount: session.participants.filter((p) => isOnline(p.userId)).length,
       totalQuestions: session.questions.length,
       currentQuestionIndex: session.currentQuestionIndex,
+      currentTimelineIndex: session.currentTimelineIndex ?? -1,
+      currentTimelineSegment: session.currentTimelineIndex >= 0 ? (session.timeline || [])[session.currentTimelineIndex] || null : null,
       phaseStartedAt: session.phaseStartedAt,
       phaseEndsAt: session.phaseEndsAt,
       timerSeconds: q ? questionTimerSeconds(session, q) : session.defaultTimerSeconds,
       countdownSeconds: session.countdownSeconds,
       videoUrl: session.videoUrl || null,
+      backgroundMusic: session.backgroundMusic || null,
+      musicStartedAt: session.musicStartedAt || null,
+      stoppedAt: session.stoppedAt || null,
+      stoppedFromStatus: session.stoppedFromStatus || null,
       endedAt: session.endedAt || null,
       isActiveLive: !isEnded
     },
