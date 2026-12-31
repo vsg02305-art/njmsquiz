@@ -10,7 +10,8 @@ process.env.ADMIN_PASSWORD = 'secret-host-pass';
 
 const { startServer } = await import('../server/index.js');
 const { stopTickLoop } = await import('../server/live.js');
-const { store } = await import('../server/store.js');
+const { store, DATABASE_FILE } = await import('../server/store.js');
+const { QuizDatabase } = await import('../server/database.js');
 
 const { server } = startServer({ port: 0, host: '127.0.0.1' });
 await new Promise((resolve) => (server.listening ? resolve() : server.once('listening', resolve)));
@@ -835,6 +836,53 @@ test('upcoming quiz schedule is published on the public page; history, profile r
   // Clean up the extra quiz so other suites are unaffected.
   r = await call(`/api/admin/quizzes/${quizId}`, { method: 'DELETE', token: ctx.adminToken });
   assert.equal(r.status, 200);
+});
+
+test('database tables persist quizzes, users, live sessions and session backups', async () => {
+  assert.equal((await call('/api/admin/database')).status, 401);
+
+  let r = await call('/api/admin/database', { token: ctx.adminToken });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const status = r.json.database;
+  assert.equal(status.engine, 'SQLite');
+  assert.equal(status.file, 'quiz.sqlite');
+  assert.ok(status.tables.users >= 2);
+  assert.ok(status.tables.quizzes >= 1);
+  assert.ok(status.tables.quiz_questions >= 5);
+  assert.ok(status.tables.live_sessions >= 1);
+  assert.ok(status.tables.session_questions >= 1);
+  assert.ok(status.tables.session_participants >= 2);
+  assert.ok(status.tables.session_answers >= 1);
+  assert.ok(status.tables.session_question_results >= 1);
+  assert.ok(status.tables.session_backups >= 3);
+  assert.ok(status.backups.sessionsWithBackups >= 1);
+  assert.ok(status.backups.lastBackupAt > 0);
+
+  // Re-read the SQLite file from disk through a fresh connection.
+  const reopened = new QuizDatabase(DATABASE_FILE).open();
+  const persisted = reopened.loadState();
+  assert.ok(persisted, 'database state should reload from quiz.sqlite');
+  assert.ok(persisted.users.some((u) => u.id === ctx.userA.id));
+  const storedQuiz = persisted.quizzes.find((q) => q.id === ctx.quizId);
+  assert.ok(storedQuiz, 'created quiz must persist');
+  assert.equal(storedQuiz.questions.length, 5);
+  const storedSession = persisted.sessions.find((s) => s.id === ctx.sessionId);
+  assert.ok(storedSession, 'live session must persist');
+  assert.equal(storedSession.participants.length, 2);
+  assert.ok(Object.keys(storedSession.answers || {}).length >= 1);
+
+  const backups = reopened.all(
+    'SELECT reason, status, participant_count, answer_count, snapshot_json FROM session_backups WHERE session_id = ? ORDER BY id',
+    [ctx.sessionId]
+  );
+  assert.ok(backups.length >= 3);
+  assert.ok(backups.some((b) => b.reason === 'created'));
+  assert.ok(backups.some((b) => b.reason === 'ended' && b.status === 'ended'));
+  for (const backup of backups) {
+    const snapshot = JSON.parse(backup.snapshot_json);
+    assert.equal(snapshot.id, ctx.sessionId);
+  }
+  reopened.close();
 });
 
 test.after(async () => {
