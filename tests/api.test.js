@@ -723,6 +723,65 @@ test('broadcasts, ads with image upload and live public summary', async () => {
   assert.equal(r.json.counts.users, 2);
 });
 
+test('upcoming quiz schedule is published on the public page; history, profile require login', async () => {
+  const future = Date.now() + 3 * 24 * 60 * 60 * 1000;
+  let r = await call('/api/admin/quizzes', {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { title: 'Republic Day Special Quiz', description: 'Theme: Indian civics', scheduledAt: future }
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal(r.json.quiz.scheduledAt, future);
+  const quizId = r.json.quiz.id;
+
+  r = await call('/api/admin/quizzes', {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { title: 'Bad schedule', scheduledAt: 'not-a-date' }
+  });
+  assert.equal(r.status, 400);
+
+  // Public (unauthenticated) summary lists the upcoming quiz with its theme and date & time.
+  r = await call('/api/live/public');
+  assert.equal(r.status, 200);
+  const entry = r.json.upcoming.find((u) => u.id === quizId);
+  assert.ok(entry, 'scheduled quiz missing from public upcoming list');
+  assert.equal(entry.theme, 'Republic Day Special Quiz');
+  assert.equal(entry.scheduledAt, future);
+
+  // Admin quiz list exposes the schedule for the editor.
+  r = await call('/api/admin/quizzes', { token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.quizzes.find((q) => q.id === quizId).scheduledAt, future);
+
+  // A past date & time is not shown as upcoming.
+  r = await call(`/api/admin/quizzes/${quizId}`, {
+    method: 'PUT',
+    token: ctx.adminToken,
+    body: { title: 'Republic Day Special Quiz', scheduledAt: Date.now() - 60000 }
+  });
+  assert.equal(r.status, 200);
+  r = await call('/api/live/public');
+  assert.ok(!r.json.upcoming.some((u) => u.id === quizId));
+
+  // History and profile remain login-only.
+  assert.equal((await call('/api/me/history')).status, 401);
+  assert.equal((await call('/api/me')).status, 401);
+
+  // Clearing the schedule removes it from upcoming.
+  r = await call(`/api/admin/quizzes/${quizId}`, {
+    method: 'PUT',
+    token: ctx.adminToken,
+    body: { title: 'Republic Day Special Quiz', scheduledAt: null }
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.quiz.scheduledAt, null);
+
+  // Clean up the extra quiz so other suites are unaffected.
+  r = await call(`/api/admin/quizzes/${quizId}`, { method: 'DELETE', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+});
+
 test.after(async () => {
   stopTickLoop();
   server.closeAllConnections?.();
