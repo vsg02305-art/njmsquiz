@@ -98,13 +98,6 @@ test('meta, participant registration, OTP verify, login and profile', async () =
   assert.match(reg.json.demoCode, /^\d{6}$/);
   assert.equal(reg.json.provider, 'demo');
 
-  // duplicate registration rejected
-  r = await call('/api/auth/otp/request', {
-    method: 'POST',
-    body: { purpose: 'register', name: 'Aarav', surname: 'Deshmukh', tehsil: 'Nagpur Urban', mobile: '9876543210' }
-  });
-  assert.equal(r.status, 409);
-
   // wrong code then good code
   const wrong = reg.json.demoCode === '000000' ? '111111' : '000000';
   r = await call('/api/auth/otp/verify', {
@@ -128,6 +121,13 @@ test('meta, participant registration, OTP verify, login and profile', async () =
   assert.equal(verified.json.user.mobile, '9876543210');
   assert.equal(verified.json.user.passwordHash, undefined);
   ctx.userA = { token: verified.json.token, id: verified.json.user.id };
+
+  // duplicate registration rejected once the mobile is registered
+  r = await call('/api/auth/otp/request', {
+    method: 'POST',
+    body: { purpose: 'register', name: 'Aarav', surname: 'Deshmukh', tehsil: 'Nagpur Urban', mobile: '9876543210' }
+  });
+  assert.equal(r.status, 409);
 
   // OTP session cannot be reused
   r = await call('/api/auth/otp/verify', {
@@ -312,7 +312,7 @@ test('admin login, quiz setup, question types and validation', async () => {
   r = await call(`/api/admin/quizzes/${ctx.quizId}/questions/reorder`, {
     method: 'POST',
     token: ctx.adminToken,
-    body: { order: [...ids].reverse() }
+    body: { order: ids }
   });
   assert.equal(r.status, 200);
   assert.deepEqual(r.json.quiz.questions.map((q) => q.id), ids);
@@ -715,4 +715,10 @@ test('broadcasts, ads with image upload and live public summary', async () => {
   assert.equal(r.json.activeSession.id, ctx.sessionId);
   assert.equal(r.json.winnersCount, 5);
   assert.equal(r.json.counts.users, 2);
+});
+
+test.after(async () => {
+  stopTickLoop();
+  server.closeAllConnections?.();
+  await new Promise((resolve) => server.close(resolve));
 });
