@@ -724,12 +724,12 @@ test('broadcasts, ads with image upload and live public summary', async () => {
 });
 
 test('default NJMS Quiz Up logo, custom portal logo upload, exposure in meta/live state and removal', async () => {
-  const defaultLogoUrl = '/assets/njms-quiz-up-logo.svg';
+  const defaultLogoUrl = '/assets/njms-quiz-up-logo.png';
   let r = await call('/api/meta');
   assert.equal(r.json.logoUrl, defaultLogoUrl);
   const defaultLogo = await fetch(base + defaultLogoUrl);
   assert.equal(defaultLogo.status, 200);
-  assert.match(defaultLogo.headers.get('content-type'), /image\/svg\+xml/);
+  assert.match(defaultLogo.headers.get('content-type'), /image\/png/);
   const eventBadge = await fetch(base + '/assets/njms-quiz-up-event-badge.jpg');
   assert.equal(eventBadge.status, 200);
   assert.match(eventBadge.headers.get('content-type'), /image\/jpeg/);
