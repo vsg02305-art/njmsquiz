@@ -4,7 +4,7 @@ import {
 } from './api.js';
 import {
   esc, icons, initials, fullName, fmtNum, fmtDate, fmtDateTime, fmtResponseMs,
-  toast, confirmDialog, spinnerBox, emptyBox, typeLabel
+  toast, confirmDialog, spinnerBox, emptyBox, typeLabel, quizLogo
 } from './ui.js';
 
 const OTP_KEY = 'njms.otp.pending';
@@ -110,7 +110,7 @@ export function createUserApp(root) {
          <button class="btn btn-ghost btn-sm" type="button" data-logout>${icons.logout}<span>Sign out</span></button>`
       : `<a class="btn btn-ghost btn-sm" href="#/login">Log in</a><a class="btn btn-primary btn-sm" href="#/register">Register</a>`;
     return `<header class="topbar"><div class="topbar-inner">
-      <a class="brand" href="#/"><span class="brand-mark">Q</span><span class="brand-name">NJMS <em>Quiz Up</em></span></a>
+      <a class="brand" href="#/"><span class="brand-mark brand-logo">${quizLogo}</span><span class="brand-name">NJMS <em>Quiz Up</em></span></a>
       <nav class="nav">
         <a class="nav-link${active('/', true)}" href="#/"><span class="online-dot${liveOn ? '' : ' hidden'}" data-nav-live-dot></span>Live</a>
         <a class="nav-link${active('/leaderboard')}" href="#/leaderboard">Leaderboard</a>
@@ -148,6 +148,9 @@ export function createUserApp(root) {
     state.user = null;
     state.me = null;
     state.live = null;
+    state.notifications = [];
+    paintNotifications();
+    removeAdRails();
     state.playKey = '';
     state.shellDirty = true;
     clearPendingOtp();
@@ -167,7 +170,8 @@ export function createUserApp(root) {
         state: (data) => applyLive(data),
         broadcast: (data) => {
           if (data && data.message) toast(`📣 ${data.message}`, 'info', 9000);
-        }
+        },
+        notifications: (data) => applyNotifications(data)
       },
       onStatus: (s) => {
         state.streamStatus = s;
@@ -184,6 +188,7 @@ export function createUserApp(root) {
       const data = await api.get('/api/live/state');
       state.live = data;
       state.offset = (Number(data.serverTime) || Date.now()) - Date.now();
+      if (Array.isArray(data.notifications)) applyNotifications({ notifications: data.notifications, serverTime: data.serverTime });
       return data;
     } catch (e) {
       if (e.status !== 401) toast(e.message || 'Could not load live quiz.', 'danger');
@@ -194,6 +199,7 @@ export function createUserApp(root) {
     if (!next || state.destroyed) return;
     state.live = next;
     state.offset = (Number(next.serverTime) || Date.now()) - Date.now();
+    if (Array.isArray(next.notifications)) applyNotifications({ notifications: next.notifications, serverTime: next.serverTime });
     const liveOn = Boolean(next.session && next.phase !== 'ended' && next.phase !== 'idle');
     const dot = root.querySelector('[data-nav-live-dot]');
     if (dot) dot.classList.toggle('hidden', !liveOn);
@@ -271,6 +277,8 @@ export function createUserApp(root) {
     const exp = v.querySelector('[data-otp-expiry]');
     if (exp) updateOtpExpiry(exp);
     updateAdSlot();
+    updateAdRails();
+    updateNotificationTimers();
   }
   function updateQuestionTimer(fill) {
     const q = state.live && state.live.question;
@@ -319,10 +327,28 @@ export function createUserApp(root) {
     const left = Math.max(0, Math.ceil(((otp.expiresAt || 0) - Date.now()) / 1000));
     el.textContent = left > 0 ? `Code expires in ${mmss(left)}` : 'Code expired — request a new one';
   }
+  function adMediaHtml(ad) {
+    const src = ad.mediaUrl || ad.videoUrl || ad.imageUrl || '';
+    if (!src) return '';
+    const isVideo = (ad.mediaType || (/\.(mp4|webm|mov|ogv|ogg)(\?|#|$)/i.test(src) ? 'video' : 'image')) === 'video';
+    if (isVideo) {
+      return `<video class="ad-media" src="${esc(src)}" autoplay muted loop playsinline preload="auto"></video>`;
+    }
+    return `<img class="ad-media" src="${esc(src)}" alt="${esc(ad.title || 'Advertisement')}" loading="lazy" />`;
+  }
   function adHtml(ad) {
-    return `<div class="ad-banner">
-      <img src="${esc(ad.imageUrl)}" alt="${esc(ad.title || 'Advertisement')}" loading="lazy" />
-      <div><div class="ad-banner-label">Sponsored</div><div class="ad-banner-title">${esc(ad.title || '')}</div></div>
+    const isVideo = (ad.mediaType === 'video');
+    return `<div class="ad-banner ${isVideo ? 'is-video' : 'is-image'}">
+      <div class="ad-banner-media">${adMediaHtml(ad)}</div>
+      <div class="ad-banner-meta"><div class="ad-banner-label">${isVideo ? 'Video ad' : 'Sponsored'}</div><div class="ad-banner-title">${esc(ad.title || '')}</div></div>
+    </div>`;
+  }
+  function railAdHtml(ad) {
+    const isVideo = (ad.mediaType === 'video');
+    return `<div class="ad-rail-card ${isVideo ? 'is-video' : ''}">
+      <div class="ad-rail-label">${isVideo ? '▶ Video ad' : 'Sponsored'}</div>
+      <div class="ad-rail-media">${adMediaHtml(ad)}</div>
+      <div class="ad-rail-title">${esc(ad.title || '')}</div>
     </div>`;
   }
   function adSlotHtml(ads) {
@@ -335,6 +361,9 @@ export function createUserApp(root) {
   }
   function pickAd(ads) {
     if (!ads.length) return null;
+    const featured = ads.find((a) => a.isFeatured);
+    if (featured) return featured;
+    if (ads.length === 1) return ads[0];
     const cycle = ads.reduce((acc, a) => acc + (Number(a.durationSeconds) || 5), 0) || 1;
     let pos = ((now() - state.adCycleStart) / 1000) % cycle;
     if (pos < 0) pos += cycle;
@@ -357,6 +386,120 @@ export function createUserApp(root) {
     if (slot.dataset.adId !== ad.id) {
       slot.dataset.adId = ad.id;
       slot.innerHTML = adHtml(ad);
+    }
+  }
+  /* ------------------------- side ad panels (desktop) ------------------------- */
+  function ensureAdRails() {
+    let left = document.getElementById('adRailLeft');
+    let right = document.getElementById('adRailRight');
+    if (!left || !right) {
+      if (left) left.remove();
+      if (right) right.remove();
+      left = document.createElement('aside');
+      left.id = 'adRailLeft';
+      left.className = 'ad-rail ad-rail-left';
+      left.setAttribute('aria-label', 'Advertisement');
+      right = document.createElement('aside');
+      right.id = 'adRailRight';
+      right.className = 'ad-rail ad-rail-right';
+      right.setAttribute('aria-label', 'Advertisement');
+      document.body.append(left, right);
+    }
+    return [left, right];
+  }
+  function removeAdRails() {
+    document.body.classList.remove('has-ad-rails');
+    document.getElementById('adRailLeft')?.remove();
+    document.getElementById('adRailRight')?.remove();
+  }
+  function updateAdRails() {
+    const onPlay = currentPath() === '/play' && Boolean(state.token);
+    const ads = (state.live && state.live.ads) || [];
+    if (!onPlay || !ads.length) { removeAdRails(); return; }
+    const leftAd = pickAd(ads);
+    if (!leftAd) { removeAdRails(); return; }
+    const idx = ads.findIndex((a) => a.id === leftAd.id);
+    const rightAd = (!leftAd.isFeatured && ads.length > 1) ? ads[(idx + 1) % ads.length] : leftAd;
+    const [left, right] = ensureAdRails();
+    document.body.classList.add('has-ad-rails');
+    if (left.dataset.adId !== leftAd.id) { left.dataset.adId = leftAd.id; left.innerHTML = railAdHtml(leftAd); }
+    if (right.dataset.adId !== rightAd.id) { right.dataset.adId = rightAd.id; right.innerHTML = railAdHtml(rightAd); }
+  }
+  /* ------------------------- in-app notifications ------------------------- */
+  function ensureNotifHost() {
+    let host = document.getElementById('njmsNotifHost');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'njmsNotifHost';
+      host.className = 'notif-host';
+      host.setAttribute('aria-live', 'polite');
+      document.body.appendChild(host);
+    }
+    return host;
+  }
+  function applyNotifications(data) {
+    if (!data || state.destroyed) return;
+    const list = Array.isArray(data.notifications) ? data.notifications : [];
+    if (data.serverTime) state.offset = (Number(data.serverTime) || Date.now()) - Date.now();
+    state.notifications = list.filter((n) => n && n.active !== false);
+    state.seenNotes = state.seenNotes || new Set();
+    for (const n of state.notifications) {
+      const sig = `${n.id}:${n.createdAt || n.targetAt || ''}`;
+      if (!state.seenNotes.has(sig)) {
+        state.seenNotes.add(sig);
+        if (n.kind === 'message' && (n.message || n.title)) toast(`📢 ${n.title ? `${n.title}: ` : ''}${n.message || ''}`, 'info', 8000);
+        else if (n.kind === 'quiz-timer') toast(`⏱ ${n.title || 'Quiz starts soon'}`, 'warning', 6000);
+      }
+    }
+    paintNotifications();
+  }
+  function notifCountdownText(n) {
+    const target = Number(n.targetAt || 0);
+    if (!target) return '';
+    const left = Math.max(0, Math.ceil((target - now()) / 1000));
+    return left > 0 ? mmss(left) : 'Starting now!';
+  }
+  function paintNotifications() {
+    const list = state.notifications || [];
+    const host = ensureNotifHost();
+    if (!list.length) { host.innerHTML = ''; host.classList.remove('has-items'); return; }
+    host.classList.add('has-items');
+    const dismissed = state.noteDismissed || (state.noteDismissed = {});
+    const show = list.filter((n) => !dismissed[`${n.id}:${n.createdAt || ''}`] && !(n.endsAt && n.endsAt <= now()));
+    host.innerHTML = show.map((n) => {
+      const key = `${n.id}:${n.createdAt || ''}`;
+      const isTimer = n.kind === 'quiz-timer' || n.type === 'countdown';
+      const countdown = (n.targetAt && (isTimer || n.type === 'countdown'))
+        ? `<div class="notif-count" data-note-countdown="${esc(n.targetAt)}">${notifCountdownText(n)}</div>`
+        : '';
+      const body = n.message ? `<div class="notif-msg">${esc(n.message)}</div>` : '';
+      return `<div class="notif-banner ${isTimer ? 'is-timer' : 'is-message'}" role="status">
+        <span class="notif-ico">${isTimer ? '⏱' : '📢'}</span>
+        <div class="notif-body">
+          <div class="notif-title">${esc(n.title || (isTimer ? 'Quiz starting soon' : 'Announcement'))}</div>
+          ${body}
+        </div>
+        ${countdown}
+        <button class="notif-x" type="button" data-note-dismiss="${esc(key)}" aria-label="Dismiss notification">✕</button>
+      </div>`;
+    }).join('');
+    host.querySelectorAll('[data-note-dismiss]').forEach((b) => b.addEventListener('click', () => {
+      dismissed[b.dataset.noteDismiss] = true;
+      paintNotifications();
+    }));
+  }
+  function updateNotificationTimers() {
+    const list = state.notifications || [];
+    if (!list.length) return;
+    document.querySelectorAll('[data-note-countdown]').forEach((el) => {
+      const target = Number(el.dataset.noteCountdown || 0);
+      const left = Math.max(0, Math.ceil((target - now()) / 1000));
+      const text = left > 0 ? mmss(left) : 'Starting now!';
+      if (el.textContent !== text) el.textContent = text;
+    });
+    if (list.some((n) => n.endsAt && n.endsAt <= now())) {
+      state.notifications = list.filter((n) => !(n.endsAt && n.endsAt <= now()));
+      paintNotifications();
     }
   }
 

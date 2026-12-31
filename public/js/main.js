@@ -2,6 +2,19 @@
 import { createUserApp } from './app.js';
 import { createAdminApp } from './admin.js';
 
+// Keep the quiz window locked against pinch / double-tap / ctrl+wheel zoom.
+const stopZoom = (e) => { if (e.cancelable) e.preventDefault(); };
+document.addEventListener('gesturestart', stopZoom, { passive: false });
+document.addEventListener('gesturechange', stopZoom, { passive: false });
+document.addEventListener('touchmove', (e) => { if (e.touches && e.touches.length > 1) stopZoom(e); }, { passive: false });
+let lastTouchEnd = 0;
+document.addEventListener('touchend', (e) => {
+  const t = Date.now();
+  if (t - lastTouchEnd <= 320 && e.cancelable) e.preventDefault();
+  lastTouchEnd = t;
+}, { passive: false });
+window.addEventListener('wheel', (e) => { if (e.ctrlKey) stopZoom(e); }, { passive: false });
+
 const root = document.getElementById('root');
 let active = null; // { kind: 'user'|'admin', app }
 
