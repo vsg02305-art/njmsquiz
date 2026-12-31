@@ -135,6 +135,8 @@ export function createAdminApp(root) {
     config: null,
     logoUrl: '',
     lobbyVideoDraft: null,  // { sessionId, value }
+    timelineDraft: null,    // { sessionId, items, dirty }
+    musicDraft: null,       // { sessionId, key, url, title, volume, dirty }
     disposed: false
   };
 
@@ -584,7 +586,7 @@ export function createAdminApp(root) {
       ? state.lobbyVideoDraft.value
       : (s.videoUrl || '');
     return `<section class="card stage">
-      <div class="stage-head"><span class="pill pill-live">Lobby open</span></div>
+      <div class="stage-head"><span class="pill pill-live">Lobby open</span>${(s.timeline || []).length ? `<span class="pill pill-idle">${fmtNum(s.timeline.length)} timeline segments</span>` : ''}</div>
       <h2 class="stage-title">${esc(s.title)}</h2>
       <p class="muted">${esc(s.description || 'Waiting for participants to join the quiz.')}</p>
       <div class="grid grid-4 mt-16">
@@ -597,6 +599,7 @@ export function createAdminApp(root) {
         <button class="btn btn-primary btn-lg" data-act="start" type="button">${icons.play}<span>Start quiz</span></button>
         <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>Cancel session</span></button>
       </div>
+      <div class="hint">Build the run order in the timeline panel: mix video segments and quiz questions, then press Start quiz. The first segment opens after the lobby countdown.</div>
       <form id="lobbyVideoForm" class="row video-form" novalidate>
         <input class="input grow" name="videoUrl" data-lobby-video type="url" placeholder="Lobby video URL (optional, https://…)" value="${esc(draft)}" />
         <button class="btn btn-ghost" type="submit">${icons.check}<span>Save video</span></button>
@@ -611,6 +614,39 @@ export function createAdminApp(root) {
       <div class="big-countdown" data-countdown-big>…</div>
       <p class="muted">${fmtNum(s.participantCount)} participants are in. The first question opens automatically when the countdown reaches zero.</p>
       <div class="stage-actions">
+        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Stop quiz</span></button>
+        <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
+      </div>
+    </section>`;
+  }
+
+  function videoStageHtml(s) {
+    const seg = (s.timeline || [])[s.currentTimelineIndex ?? 0] || {};
+    const remaining = s.phaseEndsAt ? Math.max(0, Math.ceil((s.phaseEndsAt - Date.now()) / 1000)) : (seg.durationSeconds || 0);
+    return `<section class="card stage stage-center">
+      <div class="stage-head"><span class="pill pill-live">Video segment</span><span class="pill pill-violet">${fmtNum(s.currentTimelineIndex + 1)} of ${fmtNum((s.timeline || []).length)}</span></div>
+      <h2 class="stage-title">${esc(seg.title || 'Video segment')}</h2>
+      <div class="q-media tl-video"><video src="${esc(seg.url || '')}" autoplay playsinline controls></video></div>
+      <div class="grid grid-2 mt-16">
+        <div class="stat"><div class="stat-label">Segment timer</div><div class="stat-value" data-seg-clock>${remaining}s</div></div>
+        <div class="stat"><div class="stat-label">Participants</div><div class="stat-value">${fmtNum(s.participantCount || 0)}</div></div>
+      </div>
+      <div class="stage-actions">
+        <button class="btn btn-primary" data-act="next" type="button">${icons.play}<span>Skip to next segment</span></button>
+        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Stop quiz</span></button>
+        <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
+      </div>
+      <div class="hint">The video advances automatically when the segment timer ends.</div>
+    </section>`;
+  }
+
+  function stoppedStageHtml(s) {
+    return `<section class="card stage stage-center">
+      <div class="stage-head"><span class="pill pill-warn">Paused</span></div>
+      <h2 class="stage-title">Quiz stopped</h2>
+      <p class="muted">The clock, timeline and background music are paused. Resume to replay the current segment from the start, or end the quiz to publish results.</p>
+      <div class="stage-actions">
+        <button class="btn btn-primary btn-lg" data-act="start" type="button">${icons.play}<span>Resume quiz</span></button>
         <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
       </div>
     </section>`;
@@ -649,6 +685,7 @@ export function createAdminApp(root) {
       <details class="answer-key"><summary>Answer key (host only — players cannot see this)</summary>${keyHtml}</details>
       <div class="stage-actions">
         <button class="btn btn-primary" data-act="reveal" type="button">${icons.eye}<span>Reveal answer now</span></button>
+        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Stop quiz</span></button>
         <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
       </div>
       <div class="hint">The question closes automatically when the timer ends — or press Reveal to stop the timer early and show the leaderboard.</div>
@@ -657,7 +694,11 @@ export function createAdminApp(root) {
 
   function leaderboardStageHtml(s, q) {
     const board = s.leaderboard || [];
-    const hasNext = ((s.currentQuestionIndex || 0) + 1) < (s.totalQuestions || 0);
+    const timeline = s.timeline || [];
+    const nextIndex = (s.currentTimelineIndex ?? -1) + 1;
+    const hasNext = nextIndex < timeline.length;
+    const nextSeg = hasNext ? timeline[nextIndex] : null;
+    const nextLabel = nextSeg && nextSeg.type === 'video' ? 'Play video' : 'Next question';
     const rows = board.slice(0, 12).map((r) => `<div class="adb-row">
       <span class="rank-badge">${r.rank}</span>
       <div class="adb-name"><strong>${esc(r.name)} ${esc(r.surname)}</strong><span class="adb-sub">${esc(r.tehsil || '—')} · ${fmtNum(r.correctCount || 0)} correct</span></div>
@@ -677,10 +718,11 @@ export function createAdminApp(root) {
       ${answer ? `<div class="muted">Correct answer: <strong>${esc(answer)}</strong></div>` : ''}
       <div class="adb-list mt-16">${rows || '<div class="muted small">No scores yet.</div>'}</div>
       <div class="stage-actions">
-        <button class="btn btn-primary btn-lg" data-act="next" type="button">${hasNext ? icons.play : icons.trophy}<span>${hasNext ? 'Next question' : 'Show final results'}</span></button>
+        <button class="btn btn-primary btn-lg" data-act="next" type="button">${hasNext ? icons.play : icons.trophy}<span>${hasNext ? nextLabel : 'Show final results'}</span></button>
+        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Stop quiz</span></button>
         <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
       </div>
-      <div class="hint">${hasNext ? 'The leaderboard stays on participants’ screens until you open the next question.' : 'Showing final results publishes the final leaderboard and saves the attempt to every participant’s history.'}</div>
+      <div class="hint">${hasNext ? `The leaderboard stays on participants’ screens until you open the next timeline segment (${esc(nextLabel)}).` : 'Showing final results publishes the final leaderboard and saves the attempt to every participant’s history.'}</div>
     </section>`;
   }
 
