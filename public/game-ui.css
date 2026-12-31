@@ -8,13 +8,13 @@ button, a, input, select, textarea, label { touch-action: manipulation; }
   input, select, textarea { font-size: 16px !important; }
 }
 
-/* ---------- bright game-show backdrop ---------- */
+/* ---------- reference-inspired backdrop (dark neutral + lime/amber glow) ---------- */
 body {
   background:
-    radial-gradient(1100px 560px at 50% -12%, rgba(217, 255, 0, 0.38), transparent 62%),
-    radial-gradient(820px 480px at 105% 4%, rgba(245, 159, 10, 0.20), transparent 58%),
-    radial-gradient(820px 480px at -5% 22%, rgba(14, 165, 233, 0.16), transparent 58%),
-    radial-gradient(900px 600px at 50% 110%, rgba(217, 255, 0, 0.12), transparent 60%),
+    radial-gradient(1100px 560px at 50% -12%, rgba(217, 255, 0, 0.14), transparent 62%),
+    radial-gradient(820px 480px at 105% 4%, rgba(245, 159, 10, 0.10), transparent 58%),
+    radial-gradient(820px 480px at -5% 22%, rgba(168, 85, 247, 0.07), transparent 58%),
+    radial-gradient(900px 600px at 50% 110%, rgba(217, 255, 0, 0.05), transparent 60%),
     #121212;
   background-attachment: fixed;
 }
@@ -33,7 +33,7 @@ body {
   width: 40px; height: 40px; padding: 0; background: transparent; border-radius: 12px;
   box-shadow: none; overflow: visible;
 }
-.brand-logo .logo-svg, .logo-svg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 6px 14px rgba(217, 255, 0, 0.4)); }
+.brand-logo .logo-svg, .logo-svg { width: 100%; height: 100%; display: block; filter: drop-shadow(0 4px 12px rgba(217, 255, 0, 0.30)); }
 .brand-name em { font-style: normal; color: var(--saffron); }
 .dash-brand .brand-logo { width: 34px; height: 34px; }
 
