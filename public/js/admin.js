@@ -5,7 +5,7 @@ import {
 import {
   esc, icons, toast, openModal, confirmDialog, spinnerBox, emptyBox,
   setFormError, withBusy, typeLabel, fmtNum, fmtDate, fmtDateTime,
-  fmtResponseMs, fullName
+  fmtResponseMs, fullName, quizLogo
 } from './ui.js';
 
 // All admin requests authenticate with the admin token.
@@ -24,6 +24,7 @@ const NAV = [
   { key: 'leaderboard', label: 'Leaderboard', icon: 'trophy' },
   { key: 'participants', label: 'Participants', icon: 'users' },
   { key: 'broadcast', label: 'Broadcast', icon: 'megaphone' },
+  { key: 'notifications', label: 'Notifications', icon: 'send' },
   { key: 'ads', label: 'Ads', icon: 'image' },
   { key: 'settings', label: 'Settings', icon: 'settings' }
 ];
@@ -31,7 +32,7 @@ const NAV = [
 const VIEW_TITLES = {
   console: 'Live console', quizzes: 'Quizzes & questions', sessions: 'Sessions & history',
   leaderboard: 'Leaderboard', participants: 'Participants', broadcast: 'Broadcast',
-  ads: 'Sponsored ads', settings: 'Settings'
+  notifications: 'In-app notifications', ads: 'Sponsored ads', settings: 'Settings'
 };
 
 const STATUS_PILL = {
@@ -77,6 +78,34 @@ function tableHtml(headers, rows) {
   </table></div>`;
 }
 
+// Downloads that require the admin bearer token must go through fetch + blob.
+async function downloadAdmin(path, filename) {
+  const token = getAdminToken();
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  let res;
+  try {
+    res = await fetch(path, { headers, credentials: 'same-origin' });
+  } catch {
+    throw new Error('Network problem — could not reach the quiz server.');
+  }
+  if (!res.ok) {
+    let msg = `Download failed (${res.status}).`;
+    try {
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('json')) { const d = await res.json(); if (d && d.error) msg = d.error; }
+    } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
 export function createAdminApp(root) {
   const state = {
     me: null,               // { username, usingDefaultPassword }
@@ -99,6 +128,8 @@ export function createAdminApp(root) {
     broadcasts: null,
     bcDraft: '',
     ads: null,
+    notifications: null,
+    noteKind: 'message',
     config: null,
     lobbyVideoDraft: null,  // { sessionId, value }
     disposed: false
@@ -123,7 +154,7 @@ export function createAdminApp(root) {
     state.sessions = null; state.sessionView = null;
     state.users = null; state.userQuery = '';
     state.broadcasts = null; state.bcDraft = '';
-    state.ads = null; state.config = null;
+    state.ads = null; state.notifications = null; state.config = null;
     state.loading.clear(); state.loadError = {};
     state.lobbyVideoDraft = null;
   }
@@ -143,7 +174,8 @@ export function createAdminApp(root) {
       admin: true,
       events: {
         'admin-state': (d) => applyLive(d),
-        'broadcast': (b) => onBroadcastEvent(b)
+        'broadcast': (b) => onBroadcastEvent(b),
+        'notifications': () => onNotificationsEvent()
       },
       onStatus: (s) => { if (s === 'error') scheduleStateRefresh(); }
     });
@@ -372,7 +404,7 @@ export function createAdminApp(root) {
     root.innerHTML = `
     <div class="dash">
       <aside class="dash-side">
-        <a class="dash-brand" href="#/admin/console"><span class="brand-mark">${icons.bolt}</span><span class="dash-brand-text"><strong>NJMS Quiz Up</strong><small>host panel</small></span></a>
+        <a class="dash-brand" href="#/admin/console"><span class="brand-mark brand-logo">${quizLogo}</span><span class="dash-brand-text"><strong>NJMS Quiz Up</strong><small>host panel</small></span></a>
         <nav class="dash-nav" aria-label="Host panel">
           ${NAV.map((n) => `<a class="dash-nav-item${r.view === n.key || (r.view === 'quizzes' && n.key === 'quizzes') ? ' active' : ''}" href="#/admin/${n.key}">${icons[n.icon]}<span>${esc(n.label)}</span></a>`).join('')}
         </nav>
@@ -415,6 +447,7 @@ export function createAdminApp(root) {
       else if (r.view === 'leaderboard') paintLeaderboard(el, r);
       else if (r.view === 'participants') paintParticipants(el);
       else if (r.view === 'broadcast') paintBroadcast(el);
+      else if (r.view === 'notifications') paintNotifications(el);
       else if (r.view === 'ads') paintAds(el);
       else if (r.view === 'settings') paintSettings(el);
       else paintConsole(el);
@@ -840,7 +873,12 @@ export function createAdminApp(root) {
       <section class="card">
         <div class="card-head">
           <h3 class="card-title">${icons.list} Questions <span class="pill pill-idle">${fmtNum(qs.length)}</span></h3>
-          <button class="btn btn-primary btn-sm" id="addQuestionBtn" type="button" ${draft.id ? '' : 'disabled'}>${icons.plus}<span>Add question</span></button>
+          <div class="action-row">
+            <button class="btn btn-ghost btn-sm" id="bulkUploadBtn" type="button" ${draft.id ? '' : 'disabled'}>${icons.upload}<span>Bulk upload</span></button>
+            <button class="btn btn-ghost btn-sm" id="tplCsvBtn" type="button">${icons.download}<span>CSV format</span></button>
+            <button class="btn btn-ghost btn-sm" id="tplJsonBtn" type="button">${icons.download}<span>JSON format</span></button>
+            <button class="btn btn-primary btn-sm" id="addQuestionBtn" type="button" ${draft.id ? '' : 'disabled'}>${icons.plus}<span>Add question</span></button>
+          </div>
         </div>
         ${draft.id ? '' : '<div class="hint">Save the quiz details first, then add questions.</div>'}
         ${qs.length ? `<div class="qlist">${qs.map((q, i) => qrowHtml(q, i, qs.length)).join('')}</div>` : '<div class="muted small mt-16">No questions yet.</div>'}
@@ -881,6 +919,22 @@ export function createAdminApp(root) {
     if (addBtn) addBtn.addEventListener('click', () => {
       if (!draft.id) return;
       openQuestionModal(draft.id, null, async () => { await reloadQuiz(draft.id); paintView(); });
+    });
+    el.querySelector('#bulkUploadBtn')?.addEventListener('click', () => {
+      if (!draft.id) return;
+      openBulkModal(draft.id, async () => { await reloadQuiz(draft.id); paintView(); });
+    });
+    el.querySelector('#tplCsvBtn')?.addEventListener('click', async (e) => {
+      await withBusy(e.currentTarget, async () => {
+        try { await downloadAdmin('/api/admin/questions/template?format=csv', 'njms-question-template.csv'); }
+        catch (err) { toast(err?.message || 'Could not download the template.', 'danger'); }
+      });
+    });
+    el.querySelector('#tplJsonBtn')?.addEventListener('click', async (e) => {
+      await withBusy(e.currentTarget, async () => {
+        try { await downloadAdmin('/api/admin/questions/template?format=json', 'njms-question-template.json'); }
+        catch (err) { toast(err?.message || 'Could not download the template.', 'danger'); }
+      });
     });
 
     const findQ = (id) => (state.quizDraft?.quiz?.questions || []).find((q) => q.id === id);
@@ -1121,6 +1175,79 @@ export function createAdminApp(root) {
     return dlg;
   }
 
+  function openBulkModal(quizId, onDone) {
+    const dlg = openModal(`
+      <div class="modal-head"><h3 class="modal-title">Bulk upload questions</h3>
+        <button class="icon-btn" data-close type="button" aria-label="Close">${icons.x}</button></div>
+      <form id="bulkForm" novalidate>
+        <div class="modal-body">
+          <div class="form">
+            <div class="hint">Upload a CSV or JSON file, or paste CSV rows below. Download a template to see the format for every question type (single, multiple, true/false, image, video, text). Up to 100 questions per upload.</div>
+            <div class="action-row">
+              <button class="btn btn-ghost btn-sm" type="button" id="bulkTplCsv">${icons.download}<span>CSV template</span></button>
+              <button class="btn btn-ghost btn-sm" type="button" id="bulkTplJson">${icons.download}<span>JSON template</span></button>
+            </div>
+            <label class="field"><span>Question file <span class="faint">(.csv or .json)</span></span>
+              <input class="input" type="file" name="bulkFile" accept=".csv,.json,text/csv,application/json" /></label>
+            <label class="field"><span>…or paste CSV rows</span>
+              <textarea class="input" name="bulkText" rows="6" placeholder="question,type,option1,option2,option3,option4,correct,points,timerSeconds,mediaUrl,acceptedAnswers"></textarea></label>
+            <div class="form-error" role="alert"></div>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-close type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">${icons.upload}<span>Upload questions</span></button>
+        </div>
+      </form>`, { wide: true });
+
+    const form = dlg.root.querySelector('#bulkForm');
+    form.querySelector('#bulkTplCsv').addEventListener('click', async (e) => {
+      await withBusy(e.currentTarget, async () => {
+        try { await downloadAdmin('/api/admin/questions/template?format=csv', 'njms-question-template.csv'); }
+        catch (err) { setFormError(form, err?.message || 'Could not download the template.'); }
+      });
+    });
+    form.querySelector('#bulkTplJson').addEventListener('click', async (e) => {
+      await withBusy(e.currentTarget, async () => {
+        try { await downloadAdmin('/api/admin/questions/template?format=json', 'njms-question-template.json'); }
+        catch (err) { setFormError(form, err?.message || 'Could not download the template.'); }
+      });
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      setFormError(form, '');
+      const file = form.bulkFile.files && form.bulkFile.files[0];
+      const text = form.bulkText.value.trim();
+      const btn = form.querySelector('button[type=submit]');
+      withBusy(btn, async () => {
+        try {
+          let payload;
+          if (file) {
+            const content = await file.text();
+            if (!content.trim()) { setFormError(form, 'The selected file is empty.'); return; }
+            if (/\.json$/i.test(file.name) || content.trim().startsWith('[') || content.trim().startsWith('{')) {
+              let parsed;
+              try { parsed = JSON.parse(content); } catch { setFormError(form, 'That JSON file could not be parsed. Check it matches the template.'); return; }
+              payload = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.questions) ? parsed.questions : parsed);
+            } else {
+              payload = { csv: content };
+            }
+          } else if (text) {
+            payload = { csv: text };
+          } else {
+            setFormError(form, 'Choose a CSV/JSON file or paste CSV rows first.');
+            return;
+          }
+          const d = await adm.post(`/api/admin/quizzes/${encodeURIComponent(quizId)}/questions/bulk`, payload);
+          dlg.close();
+          toast(`${fmtNum(d.added || 0)} question${(d.added || 0) === 1 ? '' : 's'} uploaded.`, 'success');
+          await onDone();
+        } catch (err) { setFormError(form, err?.message || 'Bulk upload failed.'); }
+      });
+    });
+    return dlg;
+  }
+
   // ---------- SESSIONS ----------
   function paintSessions(el) {
     if (!state.sessions) {
@@ -1132,7 +1259,11 @@ export function createAdminApp(root) {
     const list = state.sessions || [];
     el.innerHTML = `
     <div class="stack">
-      <div class="action-row"><button class="btn btn-ghost" data-refresh type="button">${icons.clock}<span>Refresh</span></button></div>
+      <div class="action-row">
+        <button class="btn btn-ghost" data-refresh type="button">${icons.clock}<span>Refresh</span></button>
+        <button class="btn btn-ghost" data-export-all="csv" type="button">${icons.download}<span>Export all results (CSV)</span></button>
+        <button class="btn btn-ghost" data-export-all="json" type="button">${icons.download}<span>Export all results (JSON)</span></button>
+      </div>
       ${list.length ? `<div class="card">
         ${tableHtml(['Quiz', 'Status', 'Players', 'Questions', 'Winner', 'Started', ''], list.map((s) => [
           `<a class="bold" href="#/admin/sessions/${encodeURIComponent(s.id)}">${esc(s.title)}</a>${s.isCurrent ? ' <span class="pill pill-live">current</span>' : ''}`,
@@ -1146,6 +1277,14 @@ export function createAdminApp(root) {
       </div>` : `<div class="card">${emptyBox(icons.history, 'No sessions yet', 'Host a quiz from the live console to start recording sessions and reports here.')}</div>`}
     </div>`;
     el.querySelector('[data-refresh]')?.addEventListener('click', () => { state.sessions = null; paintView(); });
+    el.querySelectorAll('[data-export-all]').forEach((b) => b.addEventListener('click', async () => {
+      const fmt = b.dataset.exportAll === 'json' ? 'json' : 'csv';
+      const url = fmt === 'json' ? '/api/admin/results/export.json' : '/api/admin/results/export.csv';
+      await withBusy(b, async () => {
+        try { await downloadAdmin(url, `njms-all-results.${fmt}`); toast('Results exported.', 'success'); }
+        catch (err) { toast(err?.message || 'Could not export results.', 'danger'); }
+      });
+    }));
   }
 
   function paintSessionDetail(el, id) {
@@ -1174,6 +1313,9 @@ export function createAdminApp(root) {
         <a class="btn btn-ghost" href="#/admin/sessions">${icons.history}<span>All sessions</span></a>
         <a class="btn btn-ghost" href="#/admin/leaderboard/${encodeURIComponent(s.id)}">${icons.trophy}<span>Leaderboard view</span></a>
         ${s.status !== 'ended' ? `<a class="btn btn-primary" href="#/admin/console">${icons.live}<span>Open live console</span></a>` : ''}
+        <button class="btn btn-ghost" data-export-session="csv" type="button">${icons.download}<span>Export CSV</span></button>
+        <button class="btn btn-ghost" data-export-session="questions" type="button">${icons.download}<span>Export answers</span></button>
+        <button class="btn btn-ghost" data-export-session="json" type="button">${icons.download}<span>Export JSON</span></button>
       </div>
       <section class="card">
         <div class="card-head"><h3 class="card-title">${esc(s.title)}</h3><span class="pill ${STATUS_PILL[s.status] || 'pill-idle'}">${esc(STATUS_LABEL[s.status] || s.status)}</span></div>
@@ -1225,6 +1367,19 @@ export function createAdminApp(root) {
         }).join('') || '<div class="muted small">No questions.</div>'}
       </section>
     </div>`;
+    el.querySelectorAll('[data-export-session]').forEach((b) => b.addEventListener('click', async () => {
+      const enc = encodeURIComponent(s.id);
+      const map = {
+        csv: [`/api/admin/sessions/${enc}/export.csv`, `njms-leaderboard-${s.id}.csv`],
+        questions: [`/api/admin/sessions/${enc}/export-questions.csv`, `njms-results-by-question-${s.id}.csv`],
+        json: [`/api/admin/sessions/${enc}/export.json`, `njms-results-${s.id}.json`]
+      };
+      const [url, name] = map[b.dataset.exportSession] || map.csv;
+      await withBusy(b, async () => {
+        try { await downloadAdmin(url, name); toast('Export downloaded.', 'success'); }
+        catch (err) { toast(err?.message || 'Could not export results.', 'danger'); }
+      });
+    }));
   }
 
   // ---------- LEADERBOARD ----------
@@ -1263,6 +1418,11 @@ export function createAdminApp(root) {
     <div class="stack">
       <section class="card">
         <div class="card-head"><h3 class="card-title">${icons.trophy} ${esc(s.title)}</h3><span class="pill ${STATUS_PILL[s.status] || 'pill-idle'}">${esc(STATUS_LABEL[s.status] || s.status)}</span></div>
+        <div class="action-row">
+          <button class="btn btn-ghost btn-sm" data-lb-export="csv" type="button">${icons.download}<span>Export CSV</span></button>
+          <button class="btn btn-ghost btn-sm" data-lb-export="questions" type="button">${icons.download}<span>Export answers</span></button>
+          <button class="btn btn-ghost btn-sm" data-lb-export="json" type="button">${icons.download}<span>Export JSON</span></button>
+        </div>
         <div class="row"><span class="muted small">Session</span>${select || '<span class="muted small">—</span>'}</div>
         <div class="grid grid-3 mt-16">
           <div class="stat"><div class="stat-label">Participants</div><div class="stat-value">${fmtNum(s.participantCount)}</div></div>
@@ -1290,6 +1450,19 @@ export function createAdminApp(root) {
     </div>`;
     const sel = el.querySelector('#lbSelect');
     if (sel) sel.addEventListener('change', () => go(`#/admin/leaderboard/${encodeURIComponent(sel.value)}`));
+    el.querySelectorAll('[data-lb-export]').forEach((b) => b.addEventListener('click', async () => {
+      const enc = encodeURIComponent(s.id);
+      const map = {
+        csv: [`/api/admin/sessions/${enc}/export.csv`, `njms-leaderboard-${s.id}.csv`],
+        questions: [`/api/admin/sessions/${enc}/export-questions.csv`, `njms-results-by-question-${s.id}.csv`],
+        json: [`/api/admin/sessions/${enc}/export.json`, `njms-results-${s.id}.json`]
+      };
+      const [url, name] = map[b.dataset.lbExport] || map.csv;
+      await withBusy(b, async () => {
+        try { await downloadAdmin(url, name); toast('Export downloaded.', 'success'); }
+        catch (err) { toast(err?.message || 'Could not export results.', 'danger'); }
+      });
+    }));
   }
 
   // ---------- PARTICIPANTS ----------
@@ -1334,6 +1507,154 @@ export function createAdminApp(root) {
     if (inp) inp.addEventListener('input', () => { state.userQuery = inp.value; paintTable(); });
     const rb = el.querySelector('#usersRefresh');
     if (rb) rb.addEventListener('click', () => { state.users = null; paintView(); });
+  }
+
+  // ---------- IN-APP NOTIFICATIONS ----------
+  function onNotificationsEvent() {
+    if (state.disposed) return;
+    if (parseRoute().view === 'notifications') refreshNotificationsList();
+  }
+
+  async function refreshNotificationsList() {
+    try {
+      const d = await adm.get('/api/admin/notifications');
+      state.notifications = d.notifications || [];
+    } catch { return; }
+    const host = root.querySelector('#notifList');
+    if (host) host.innerHTML = notificationsListHtml(state.notifications);
+  }
+
+  function notificationsListHtml(list) {
+    const rows = [...(list || [])].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 30);
+    if (!rows.length) return '<div class="muted small">No notifications sent yet.</div>';
+    return rows.map((n) => {
+      const isTimer = n.kind === 'quiz-timer';
+      const activeNow = n.active !== false && (!n.endsAt || n.endsAt > Date.now());
+      return `<div class="notif-row${activeNow ? ' is-active' : ''}">
+        <span class="notif-row-ico">${isTimer ? '⏱' : '📢'}</span>
+        <div class="notif-row-body">
+          <div class="notif-row-title"><strong>${esc(n.title || (isTimer ? 'Quiz-start timer' : 'Text message'))}</strong>
+            <span class="pill ${activeNow ? 'pill-success' : 'pill-idle'}">${activeNow ? 'On screen' : 'Ended'}</span>
+            ${isTimer && n.countdownSeconds ? `<span class="pill pill-warn">${fmtNum(n.countdownSeconds)}s countdown</span>` : ''}</div>
+          ${n.message ? `<div class="muted small">${esc(n.message)}</div>` : ''}
+          <div class="faint small">Sent ${esc(fmtDateTime(n.createdAt))}${n.endsAt ? ` · ends ${esc(fmtDateTime(n.endsAt))}` : ''}</div>
+        </div>
+        <div class="action-row">
+          ${activeNow ? `<button class="btn btn-danger btn-sm" data-note-stop="${esc(n.id)}" type="button">Stop</button>` : ''}
+          <button class="btn btn-ghost btn-sm" data-note-del="${esc(n.id)}" type="button">${icons.trash}<span>Delete</span></button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  function paintNotifications(el) {
+    if (!state.notifications) {
+      return needLoad(el, 'notifications', async () => {
+        const d = await adm.get('/api/admin/notifications');
+        state.notifications = d.notifications || [];
+      }, 'Loading notifications…');
+    }
+    const kind = state.noteKind === 'quiz-timer' ? 'quiz-timer' : 'message';
+    el.innerHTML = `
+    <div class="stack">
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">${icons.megaphone} Show a notification on participants’ screens</h3></div>
+        <form id="noteForm" class="form" novalidate>
+          <div class="field"><span>Notification type</span>
+            <div class="seg-row">
+              <label class="seg-opt"><input type="radio" name="noteKind" value="message" ${kind === 'message' ? 'checked' : ''} /><span>📢 Text message</span></label>
+              <label class="seg-opt"><input type="radio" name="noteKind" value="quiz-timer" ${kind === 'quiz-timer' ? 'checked' : ''} /><span>⏱ Quiz-start countdown</span></label>
+            </div>
+          </div>
+          <label class="field"><span>Title</span><input class="input" name="noteTitle" maxlength="80" placeholder="e.g. Next quiz starts soon" /></label>
+          <label class="field"><span>Message</span><textarea class="input" name="noteMessage" rows="2" maxlength="300" placeholder="Short text shown to every participant"></textarea></label>
+          <div class="grid grid-2">
+            <label class="field" id="noteCountdownField"><span>Countdown before quiz starts (seconds)</span><input class="input" name="noteCountdown" type="number" min="5" max="86400" value="60" /></label>
+            <label class="field"><span id="noteDurationLabel">${kind === 'quiz-timer' ? 'Keep timer on screen after it hits zero (seconds)' : 'Show message for (seconds)'}</span><input class="input" name="noteDuration" type="number" min="3" max="3600" value="${kind === 'quiz-timer' ? 15 : 30}" /></label>
+          </div>
+          <label class="field"><span>Style</span><select class="input" name="noteType">
+            <option value="info">Info</option><option value="success">Success</option>
+            <option value="warning">Warning</option><option value="danger">Alert</option>
+          </select></label>
+          <div class="form-error" role="alert"></div>
+          <button class="btn btn-primary" type="submit">${icons.send}<span>Send notification</span></button>
+        </form>
+        <div class="hint">Appears instantly as a banner on every open participant screen. Use the quiz-start countdown for “quiz starts in …” timers, or a text message for short announcements.</div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">${icons.history} Notification history</h3></div>
+        <div id="notifList">${notificationsListHtml(state.notifications)}</div>
+      </section>
+    </div>`;
+
+    const form = el.querySelector('#noteForm');
+    const syncKindFields = () => {
+      const k = form.querySelector('[name=noteKind]:checked')?.value === 'quiz-timer' ? 'quiz-timer' : 'message';
+      state.noteKind = k;
+      const countField = form.querySelector('#noteCountdownField');
+      const durLabel = form.querySelector('#noteDurationLabel');
+      if (countField) countField.style.display = k === 'quiz-timer' ? '' : 'none';
+      if (durLabel) durLabel.textContent = k === 'quiz-timer' ? 'Keep timer on screen after it hits zero (seconds)' : 'Show message for (seconds)';
+      form.noteDuration.value = k === 'quiz-timer' ? 15 : 30;
+    };
+    form.querySelectorAll('[name=noteKind]').forEach((r) => r.addEventListener('change', syncKindFields));
+    form.querySelector('#noteCountdownField').style.display = kind === 'quiz-timer' ? '' : 'none';
+
+    const listHost = el.querySelector('#notifList');
+    listHost.addEventListener('click', async (e) => {
+      const stopBtn = e.target.closest('[data-note-stop]');
+      const delBtn = e.target.closest('[data-note-del]');
+      if (stopBtn) {
+        await withBusy(stopBtn, async () => {
+          try {
+            await adm.post(`/api/admin/notifications/${encodeURIComponent(stopBtn.dataset.noteStop)}/stop`, {});
+            if (state.notifications) state.notifications = state.notifications.map((n) => (n.id === stopBtn.dataset.noteStop ? { ...n, active: false, endsAt: Date.now() } : n));
+            listHost.innerHTML = notificationsListHtml(state.notifications);
+            toast('Notification stopped.', 'success');
+          } catch (err) { toast(err?.message || 'Could not stop the notification.', 'danger'); }
+        });
+      } else if (delBtn) {
+        const ok = await confirmDialog({ title: 'Delete this notification?', message: 'It will be removed from the history list.', confirmLabel: 'Delete notification', danger: true });
+        if (!ok) return;
+        await withBusy(delBtn, async () => {
+          try {
+            await adm.del(`/api/admin/notifications/${encodeURIComponent(delBtn.dataset.noteDel)}`);
+            if (state.notifications) state.notifications = state.notifications.filter((n) => n.id !== delBtn.dataset.noteDel);
+            listHost.innerHTML = notificationsListHtml(state.notifications);
+            toast('Notification deleted.', 'success');
+          } catch (err) { toast(err?.message || 'Could not delete the notification.', 'danger'); }
+        });
+      }
+    });
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const k = form.querySelector('[name=noteKind]:checked')?.value === 'quiz-timer' ? 'quiz-timer' : 'message';
+      const title = form.noteTitle.value.trim();
+      const message = form.noteMessage.value.trim();
+      if (!title && !message) { setFormError(form, 'Write a title or message first.'); return; }
+      const payload = {
+        kind: k, title, message, type: form.noteType.value,
+        durationSeconds: Number(form.noteDuration.value) || (k === 'quiz-timer' ? 15 : 30)
+      };
+      if (k === 'quiz-timer') payload.countdownSeconds = Number(form.noteCountdown.value) || 60;
+      const btn = form.querySelector('button[type=submit]');
+      withBusy(btn, async () => {
+        try {
+          const d = await adm.post('/api/admin/notifications', payload);
+          if (d.notification) {
+            state.notifications = [{ ...d.notification, active: true }, ...(state.notifications || [])];
+          } else {
+            const listed = await adm.get('/api/admin/notifications');
+            state.notifications = listed.notifications || [];
+          }
+          form.noteTitle.value = '';
+          form.noteMessage.value = '';
+          listHost.innerHTML = notificationsListHtml(state.notifications);
+          toast(k === 'quiz-timer' ? 'Quiz-start timer sent to participants.' : 'Notification sent to participants.', 'success');
+        } catch (err) { setFormError(form, err?.message || 'Could not send the notification.'); }
+      });
+    });
   }
 
   // ---------- BROADCAST ----------
@@ -1401,14 +1722,33 @@ export function createAdminApp(root) {
   }
 
   // ---------- ADS ----------
+  function adMediaOf(a) {
+    return a.mediaUrl || a.videoUrl || a.imageUrl || '';
+  }
+  function adIsVideo(a) {
+    const src = adMediaOf(a);
+    if (a.mediaType) return a.mediaType === 'video';
+    return /\.(mp4|webm|mov|ogv|ogg)(\?|#|$)/i.test(src);
+  }
   function adCardHtml(a) {
-    return `<section class="card ad-card">
-      <div class="ad-thumb">${a.imageUrl ? `<img src="${esc(a.imageUrl)}" alt="${esc(a.title || 'Ad')}" loading="lazy" />` : ''}</div>
-      <div class="card-head"><h3 class="card-title">${esc(a.title || 'Untitled ad')}</h3><span class="pill ${a.active ? 'pill-success' : 'pill-idle'}">${a.active ? 'Active' : 'Paused'}</span></div>
-      <div class="muted small">Shown for ${fmtNum(a.durationSeconds || 8)}s between questions and in the lobby.</div>
+    const src = adMediaOf(a);
+    const isVideo = adIsVideo(a);
+    const liveNow = state.live?.activeAdId === a.id;
+    const thumb = !src ? '' : isVideo
+      ? `<video src="${esc(src)}" muted loop playsinline autoplay preload="metadata"></video>`
+      : `<img src="${esc(src)}" alt="${esc(a.title || 'Ad')}" loading="lazy" />`;
+    return `<section class="card ad-card${liveNow ? ' is-live' : ''}">
+      <div class="ad-thumb">${thumb}<span class="ad-kind">${isVideo ? '▶ Video ad' : 'Image ad'}</span></div>
+      <div class="card-head"><h3 class="card-title">${esc(a.title || 'Untitled ad')}</h3>
+        <span class="pill ${liveNow ? 'pill-live' : a.active ? 'pill-success' : 'pill-idle'}">${liveNow ? 'Live now' : a.active ? 'Active' : 'Paused'}</span></div>
+      <div class="muted small">${liveNow
+        ? 'Now showing on the ad panels on both sides of the quiz screen and in the in-screen banner.'
+        : `Ready · shown for ${fmtNum(a.durationSeconds || 8)}s per ad slot between questions and in the lobby.`}</div>
       <div class="action-row mt-16">
+        ${liveNow
+          ? `<button class="btn btn-danger btn-sm" data-ad-stop="${esc(a.id)}" type="button">${icons.x}<span>Stop ad</span></button>`
+          : `<button class="btn btn-primary btn-sm" data-ad-start="${esc(a.id)}" type="button">${icons.play}<span>Start ad</span></button>`}
         <button class="btn btn-ghost btn-sm" data-ad-edit="${esc(a.id)}" type="button">${icons.edit}<span>Edit</span></button>
-        <button class="btn btn-ghost btn-sm" data-ad-toggle="${esc(a.id)}" type="button">${icons.eye}<span>${a.active ? 'Pause' : 'Activate'}</span></button>
         <button class="btn btn-ghost btn-sm" data-ad-del="${esc(a.id)}" type="button">${icons.trash}<span>Delete</span></button>
       </div>
     </section>`;
@@ -1429,7 +1769,7 @@ export function createAdminApp(root) {
         <button class="btn btn-ghost" id="adsRefresh" type="button">${icons.clock}<span>Refresh</span></button>
       </div>
       ${list.length ? `<div class="grid grid-2">${list.map(adCardHtml).join('')}</div>`
-        : `<div class="card">${emptyBox(icons.image, 'No ads yet', 'Add sponsored banners to show between questions and while participants wait in the lobby.')}</div>`}
+        : `<div class="card">${emptyBox(icons.image, 'No ads yet', 'Upload an image or video ad, then press Start ad to show it on the ad panels on both sides of the quiz screen.')}</div>`}
     </div>`;
     el.querySelector('#addAdBtn')?.addEventListener('click', () => openAdModal(null));
     el.querySelector('#adsRefresh')?.addEventListener('click', () => { state.ads = null; paintView(); });
@@ -1437,17 +1777,30 @@ export function createAdminApp(root) {
       const ad = list.find((a) => a.id === b.dataset.adEdit);
       if (ad) openAdModal(ad);
     }));
-    el.querySelectorAll('[data-ad-toggle]').forEach((b) => b.addEventListener('click', async () => {
-      const ad = list.find((a) => a.id === b.dataset.adToggle);
+    el.querySelectorAll('[data-ad-start]').forEach((b) => b.addEventListener('click', async () => {
+      const ad = list.find((a) => a.id === b.dataset.adStart);
       if (!ad) return;
       await withBusy(b, async () => {
         try {
-          const d = await adm.put(`/api/admin/ads/${encodeURIComponent(ad.id)}`, { active: !ad.active });
-          const updated = d.ad || { ...ad, active: !ad.active };
-          state.ads = (state.ads || []).map((a) => (a.id === ad.id ? updated : a));
-          toast(updated.active ? 'Ad activated.' : 'Ad paused.', 'success');
+          const d = await adm.post(`/api/admin/ads/${encodeURIComponent(ad.id)}/start`, {});
+          state.ads = (state.ads || []).map((a) => (a.id === ad.id ? { ...a, ...(d.ad || {}), active: true } : a));
+          await refreshLive();
+          toast('Ad is now live on participant screens.', 'success');
           paintView();
-        } catch (err) { toast(err?.message || 'Could not update the ad.', 'danger'); }
+        } catch (err) { toast(err?.message || 'Could not start the ad.', 'danger'); }
+      });
+    }));
+    el.querySelectorAll('[data-ad-stop]').forEach((b) => b.addEventListener('click', async () => {
+      const ad = list.find((a) => a.id === b.dataset.adStop);
+      if (!ad) return;
+      await withBusy(b, async () => {
+        try {
+          const d = await adm.post(`/api/admin/ads/${encodeURIComponent(ad.id)}/stop`, {});
+          state.ads = (state.ads || []).map((a) => (a.id === ad.id ? { ...a, ...(d.ad || {}), active: false } : a));
+          await refreshLive();
+          toast('Ad stopped.', 'success');
+          paintView();
+        } catch (err) { toast(err?.message || 'Could not stop the ad.', 'danger'); }
       });
     }));
     el.querySelectorAll('[data-ad-del]').forEach((b) => b.addEventListener('click', async () => {
@@ -1475,9 +1828,11 @@ export function createAdminApp(root) {
 
   function openAdModal(existing) {
     const isEdit = Boolean(existing);
+    const existingMedia = existing ? (existing.mediaUrl || existing.videoUrl || existing.imageUrl || '') : '';
     const d = {
       title: existing?.title || '',
-      imageUrl: existing?.imageUrl || '',
+      mediaUrl: existingMedia,
+      mediaType: existing && existing.mediaType ? existing.mediaType : (/\.(mp4|webm|mov|ogv|ogg)(\?|#|$)/i.test(existingMedia) ? 'video' : 'image'),
       durationSeconds: existing?.durationSeconds ?? 8,
       active: existing ? existing.active !== false : true
     };
@@ -1488,12 +1843,18 @@ export function createAdminApp(root) {
         <div class="modal-body">
           <div class="form">
             <label class="field"><span>Title</span><input class="input" name="title" maxlength="80" value="${esc(d.title)}" placeholder="e.g. NJMS Academy admissions open" /></label>
-            <div class="field"><span>Banner image <span class="faint">(URL or upload)</span></span>
-              <div class="row">
-                <input class="input grow" name="imageUrl" type="url" value="${esc(d.imageUrl)}" placeholder="https://…" />
-                <label class="btn btn-ghost"><span>${icons.upload} Upload</span><input type="file" name="adFile" accept="image/*" hidden /></label>
+            <div class="field"><span>Ad type</span>
+              <div class="seg-row">
+                <label class="seg-opt"><input type="radio" name="adMediaType" value="image" ${d.mediaType === 'image' ? 'checked' : ''} /><span>🖼 Image ad</span></label>
+                <label class="seg-opt"><input type="radio" name="adMediaType" value="video" ${d.mediaType === 'video' ? 'checked' : ''} /><span>🎬 Video ad</span></label>
               </div>
-              ${d.imageUrl ? `<div class="ad-thumb small-thumb"><img src="${esc(d.imageUrl)}" alt="" /></div>` : '<div class="hint">Upload a wide banner image or paste a direct https image link.</div>'}
+            </div>
+            <div class="field"><span id="adMediaLabel">${d.mediaType === 'video' ? 'Ad video' : 'Ad image'} <span class="faint">(URL or upload)</span></span>
+              <div class="row">
+                <input class="input grow" name="mediaUrl" type="url" value="${esc(d.mediaUrl)}" placeholder="https://…" />
+                <label class="btn btn-ghost"><span>${icons.upload} Upload</span><input type="file" name="adFile" accept="image/*,video/*" hidden /></label>
+              </div>
+              <div id="adPreview">${d.mediaUrl ? `<div class="ad-thumb small-thumb">${d.mediaType === 'video' ? `<video src="${esc(d.mediaUrl)}" muted loop playsinline autoplay preload="metadata"></video>` : `<img src="${esc(d.mediaUrl)}" alt="" />`}</div>` : '<div class="hint">Upload an image (JPG, PNG, WEBP, GIF) or video (MP4, WEBM, MOV, OGV), or paste a direct https link.</div>'}</div>
             </div>
             <div class="grid grid-2">
               <label class="field"><span>Display duration (seconds)</span><input class="input" name="durationSeconds" type="number" min="3" max="120" value="${esc(d.durationSeconds)}" /></label>
@@ -1511,6 +1872,25 @@ export function createAdminApp(root) {
       </form>`, { wide: true });
 
     const form = dlg.root.querySelector('#adForm');
+    const previewHost = form.querySelector('#adPreview');
+    const mediaLabel = (t) => `${t === 'video' ? 'Ad video' : 'Ad image'} <span class="faint">(URL or upload)</span>`;
+    const paintPreview = () => {
+      const src = form.mediaUrl.value.trim();
+      if (!src) {
+        previewHost.innerHTML = '<div class="hint">Upload an image (JPG, PNG, WEBP, GIF) or video (MP4, WEBM, MOV, OGV), or paste a direct https link.</div>';
+        return;
+      }
+      previewHost.innerHTML = d.mediaType === 'video'
+        ? `<div class="ad-thumb small-thumb"><video src="${esc(src)}" muted loop playsinline autoplay preload="metadata"></video></div>`
+        : `<div class="ad-thumb small-thumb"><img src="${esc(src)}" alt="" /></div>`;
+    };
+    form.querySelectorAll('[name=adMediaType]').forEach((r) => r.addEventListener('change', () => {
+      d.mediaType = r.value === 'video' ? 'video' : 'image';
+      const label = form.querySelector('#adMediaLabel');
+      if (label) label.innerHTML = mediaLabel(d.mediaType);
+      paintPreview();
+    }));
+    form.mediaUrl.addEventListener('input', () => { d.mediaUrl = form.mediaUrl.value.trim(); paintPreview(); });
     const fileInput = form.querySelector('[name=adFile]');
     fileInput.addEventListener('change', async () => {
       const file = fileInput.files && fileInput.files[0];
@@ -1518,29 +1898,29 @@ export function createAdminApp(root) {
       setFormError(form, '');
       try {
         const res = await adm.upload(file);
-        d.imageUrl = res.url;
-        form.imageUrl.value = res.url;
-        const prev = form.querySelector('.ad-thumb');
-        if (prev) prev.querySelector('img')?.setAttribute('src', res.url);
-        else {
-          const wrap = document.createElement('div');
-          wrap.className = 'ad-thumb small-thumb';
-          wrap.innerHTML = `<img src="${esc(res.url)}" alt="" />`;
-          form.querySelector('.field .row').after(wrap);
-        }
-        toast('Image uploaded.', 'success');
+        d.mediaUrl = res.url;
+        if (res.kind === 'video' || res.kind === 'image') d.mediaType = res.kind;
+        form.mediaUrl.value = res.url;
+        const radio = form.querySelector(`[name=adMediaType][value="${d.mediaType}"]`);
+        if (radio) radio.checked = true;
+        const label = form.querySelector('#adMediaLabel');
+        if (label) label.innerHTML = mediaLabel(d.mediaType);
+        paintPreview();
+        toast(d.mediaType === 'video' ? 'Video uploaded.' : 'Image uploaded.', 'success');
       } catch (err) { fileInput.value = ''; setFormError(form, err?.message || 'Upload failed.'); }
     });
 
     form.addEventListener('submit', (e) => {
       e.preventDefault();
+      const mediaType = form.querySelector('[name=adMediaType]:checked')?.value === 'video' ? 'video' : 'image';
       const payload = {
         title: form.title.value.trim(),
-        imageUrl: form.imageUrl.value.trim(),
+        mediaType,
+        mediaUrl: form.mediaUrl.value.trim(),
         durationSeconds: Number(form.durationSeconds.value) || 8,
         active: Boolean(form.active.checked)
       };
-      if (!payload.imageUrl) { setFormError(form, 'Upload an ad image or enter an image URL.'); return; }
+      if (!payload.mediaUrl) { setFormError(form, mediaType === 'video' ? 'Upload an ad video or enter a video URL.' : 'Upload an ad image or enter an image URL.'); return; }
       const btn = form.querySelector('button[type=submit]');
       withBusy(btn, async () => {
         try {
