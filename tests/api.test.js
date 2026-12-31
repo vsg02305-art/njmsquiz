@@ -841,14 +841,35 @@ test('upcoming quiz schedule is published on the public page; history, profile r
 test('database tables persist quizzes, users, live sessions and session backups', async () => {
   assert.equal((await call('/api/admin/database')).status, 401);
 
-  let r = await call('/api/admin/database', { token: ctx.adminToken });
+  // Create a dedicated quiz with a question so its normalized rows can be verified.
+  let r = await call('/api/admin/quizzes', {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { title: 'Database Persistence Quiz', description: 'Stored in SQLite tables' }
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const persistedQuizId = r.json.quiz.id;
+  r = await call(`/api/admin/quizzes/${persistedQuizId}/questions`, {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: {
+      type: 'mcq',
+      text: 'Which city hosts NJMS Quiz Up?',
+      options: [{ id: 'a', text: 'Nagpur' }, { id: 'b', text: 'Mumbai' }],
+      correctOptionIds: ['a']
+    }
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  store.flush();
+
+  r = await call('/api/admin/database', { token: ctx.adminToken });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const status = r.json.database;
   assert.equal(status.engine, 'SQLite');
   assert.equal(status.file, 'quiz.sqlite');
   assert.ok(status.tables.users >= 2);
   assert.ok(status.tables.quizzes >= 1);
-  assert.ok(status.tables.quiz_questions >= 5);
+  assert.ok(status.tables.quiz_questions >= 1);
   assert.ok(status.tables.live_sessions >= 1);
   assert.ok(status.tables.session_questions >= 1);
   assert.ok(status.tables.session_participants >= 2);
@@ -863,14 +884,21 @@ test('database tables persist quizzes, users, live sessions and session backups'
   const persisted = reopened.loadState();
   assert.ok(persisted, 'database state should reload from quiz.sqlite');
   assert.ok(persisted.users.some((u) => u.id === ctx.userA.id));
-  const storedQuiz = persisted.quizzes.find((q) => q.id === ctx.quizId);
+  const storedQuiz = persisted.quizzes.find((q) => q.id === persistedQuizId);
   assert.ok(storedQuiz, 'created quiz must persist');
-  assert.equal(storedQuiz.questions.length, 5);
+  assert.equal(storedQuiz.title, 'Database Persistence Quiz');
+  assert.equal(storedQuiz.questions.length, 1);
+  assert.equal(storedQuiz.questions[0].text, 'Which city hosts NJMS Quiz Up?');
   const storedSession = persisted.sessions.find((s) => s.id === ctx.sessionId);
-  assert.ok(storedSession, 'live session must persist');
+  assert.ok(storedSession, 'completed live session must persist even after its quiz is deleted');
   assert.equal(storedSession.participants.length, 2);
   assert.ok(Object.keys(storedSession.answers || {}).length >= 1);
 
+  const quizQuestions = reopened.all(
+    'SELECT quiz_id, question_id, text FROM quiz_questions WHERE quiz_id = ?',
+    [persistedQuizId]
+  );
+  assert.equal(quizQuestions.length, 1);
   const backups = reopened.all(
     'SELECT reason, status, participant_count, answer_count, snapshot_json FROM session_backups WHERE session_id = ? ORDER BY id',
     [ctx.sessionId]
