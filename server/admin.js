@@ -704,6 +704,14 @@ export function registerAdminApi(app) {
     })
   );
 
+  app.get(
+    '/api/admin/database',
+    requireAdmin,
+    wrap(async (req, res) => {
+      res.json({ database: store.databaseStatus(), serverTime: Date.now() });
+    })
+  );
+
   app.get('/api/admin/stream', streamAdminAuth, (req, res) => {
     const ping = openSse(res, 'admin-state', () => adminLiveState());
     const remove = addAdminClient(res);
