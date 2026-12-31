@@ -227,6 +227,81 @@ export function scoreResponse(question, response, elapsedMs, timerSeconds) {
   return { fraction, correct: fraction >= 1, points, elapsedMs: elapsed };
 }
 
+export function buildDefaultTimeline(questions = []) {
+  return questions.map((q) => ({
+    id: `seg_q_${q.id}`,
+    type: 'question',
+    questionId: q.id,
+    title: q.text || 'Quiz question',
+    durationSeconds: null
+  }));
+}
+
+export function ensureTimeline(session) {
+  if (!Array.isArray(session.timeline) || !session.timeline.length) {
+    session.timeline = buildDefaultTimeline(session.questions || []);
+  }
+  return session.timeline;
+}
+
+export function normalizeTimeline(session, items) {
+  const raw = Array.isArray(items) ? items : [];
+  const questions = session.questions || [];
+  const byId = new Map(questions.map((q) => [q.id, q]));
+  const seenQuestions = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || !item.type) continue;
+    if (item.type === 'question') {
+      const q = byId.get(String(item.questionId || ''));
+      if (!q || seenQuestions.has(q.id)) continue;
+      seenQuestions.add(q.id);
+      out.push({
+        id: `seg_q_${q.id}`,
+        type: 'question',
+        questionId: q.id,
+        title: q.text || 'Quiz question',
+        durationSeconds: null
+      });
+    } else if (item.type === 'video') {
+      const url = String(item.url || '').trim();
+      if (!url || !isSafeMediaUrl(url)) {
+        throw new QuizError('Each video segment needs a valid uploaded video or http(s) URL.', 400);
+      }
+      const title = String(item.title || 'Video segment').trim().slice(0, 120) || 'Video segment';
+      const durationSeconds = clampInt(item.durationSeconds, 3, 600, 15);
+      out.push({
+        id: item.id && String(item.id).startsWith('seg_') ? String(item.id).slice(0, 48) : `seg_v_${newId(8)}`,
+        type: 'video',
+        title,
+        url,
+        durationSeconds
+      });
+    }
+    if (out.length >= 40) break;
+  }
+  if (!out.length) throw new QuizError('Add at least one video or quiz question to the timeline.', 400);
+  return out;
+}
+
+export function normalizeBackgroundMusic(input = {}, existing = {}) {
+  const src = input || {};
+  const ex = existing || {};
+  const url = src.url !== undefined ? String(src.url || '').trim() : String(ex.url || '').trim();
+  if (url && !isSafeMediaUrl(url)) {
+    throw new QuizError('Enter a valid uploaded audio file or http(s) URL for background music.', 400);
+  }
+  const volumeNumber = Number(src.volume !== undefined ? src.volume : ex.volume !== undefined ? ex.volume : 0.35);
+  const volume = Number.isFinite(volumeNumber) ? Math.max(0, Math.min(1, volumeNumber)) : 0.35;
+  return {
+    url,
+    title: String(src.title !== undefined ? src.title : ex.title || 'Background music').trim().slice(0, 120) || 'Background music',
+    playing: Boolean(src.playing !== undefined ? src.playing : ex.playing),
+    loop: src.loop !== undefined ? Boolean(src.loop) : ex.loop !== undefined ? Boolean(ex.loop) : true,
+    volume
+  };
+}
+
 export function createSession(quiz, now = Date.now()) {
   const questions = cloneQuestions(quiz.questions);
   return {
@@ -236,11 +311,17 @@ export function createSession(quiz, now = Date.now()) {
     description: quiz.description || '',
     status: 'lobby',
     currentQuestionIndex: -1,
+    currentTimelineIndex: -1,
     phaseStartedAt: null,
     phaseEndsAt: null,
     defaultTimerSeconds: clampInt(quiz.defaultTimerSeconds, 5, 300, DEFAULT_TIMER_SECONDS),
     countdownSeconds: clampInt(quiz.countdownSeconds, 0, 120, DEFAULT_COUNTDOWN_SECONDS),
     questions,
+    timeline: buildDefaultTimeline(questions),
+    backgroundMusic: normalizeBackgroundMusic(),
+    musicStartedAt: null,
+    stoppedAt: null,
+    stoppedFromStatus: null,
     videoUrl: null,
     participants: [],
     answers: {},
@@ -287,23 +368,84 @@ export function addParticipant(session, user, now = Date.now()) {
 function beginQuestion(session, index, now) {
   const q = session.questions[index];
   if (!q) throw new QuizError('No question available.', 400);
+  const timeline = ensureTimeline(session);
+  const timelineIndex = timeline.findIndex((seg) => seg.type === 'question' && seg.questionId === q.id);
+  if (timelineIndex >= 0) session.currentTimelineIndex = timelineIndex;
   session.currentQuestionIndex = index;
+  session.videoUrl = null;
   session.status = 'question';
   session.phaseStartedAt = now;
   session.phaseEndsAt = now + questionTimerSeconds(session, q) * 1000;
 }
 
-export function startSession(session, now = Date.now()) {
-  if (session.status !== 'lobby') throw new QuizError('The quiz session has already been started.', 409);
-  if (!session.questions.length) throw new QuizError('Add at least one question before starting the quiz.', 400);
-  session.startedAt = now;
-  session.endedAt = null;
+function beginTimelineSegment(session, index, now) {
+  const timeline = ensureTimeline(session);
+  const seg = timeline[index];
+  if (!seg) return false;
+  session.currentTimelineIndex = index;
+  if (seg.type === 'question') {
+    const qIndex = session.questions.findIndex((q) => q.id === seg.questionId);
+    if (qIndex < 0) return advanceTimeline(session, index + 1, now);
+    beginQuestion(session, qIndex, now);
+    return true;
+  }
+  session.status = 'video';
+  session.currentQuestionIndex = -1;
+  session.videoUrl = seg.url;
   session.phaseStartedAt = now;
-  if (session.countdownSeconds > 0) {
+  session.phaseEndsAt = now + clampInt(seg.durationSeconds, 3, 600, 15) * 1000;
+  session.currentVideoTitle = seg.title || 'Video segment';
+  return true;
+}
+
+function advanceTimeline(session, fromIndex, now) {
+  const timeline = ensureTimeline(session);
+  for (let i = fromIndex; i < timeline.length; i += 1) {
+    if (beginTimelineSegment(session, i, now)) return true;
+  }
+  return false;
+}
+
+export function startSession(session, now = Date.now()) {
+  if (session.status !== 'lobby' && session.status !== 'stopped') {
+    throw new QuizError('The quiz session has already been started.', 409);
+  }
+  const timeline = ensureTimeline(session);
+  if (!timeline.length) throw new QuizError('Add at least one question or video segment before starting the quiz.', 400);
+  const resumed = session.status === 'stopped';
+  const resumeStatus = session.stoppedFromStatus;
+  session.startedAt = session.startedAt || now;
+  session.endedAt = null;
+  session.stoppedAt = null;
+  session.stoppedFromStatus = null;
+  session.phaseStartedAt = now;
+  if (resumed && resumeStatus === 'leaderboard' && session.currentTimelineIndex >= 0) {
+    session.status = 'leaderboard';
+    session.phaseEndsAt = null;
+  } else if (!resumed && session.countdownSeconds > 0) {
     session.status = 'countdown';
     session.phaseEndsAt = now + session.countdownSeconds * 1000;
+  } else if (resumed && session.currentTimelineIndex >= 0) {
+    beginTimelineSegment(session, session.currentTimelineIndex, now);
   } else {
-    beginQuestion(session, 0, now);
+    beginTimelineSegment(session, 0, now);
+  }
+  if (session.backgroundMusic?.url) {
+    session.backgroundMusic.playing = true;
+    session.musicStartedAt = now;
+  }
+  return session;
+}
+
+export function stopSession(session, now = Date.now()) {
+  if (!session || session.status === 'ended') return session;
+  if (session.status === 'stopped') return session;
+  if (session.status !== 'lobby') {
+    session.stoppedFromStatus = session.status;
+    session.stoppedAt = now;
+    session.status = 'stopped';
+    session.phaseEndsAt = null;
+    if (session.backgroundMusic) session.backgroundMusic.playing = false;
   }
   return session;
 }
@@ -312,11 +454,16 @@ export function tickSession(session, now = Date.now()) {
   if (!session || !session.phaseEndsAt) return false;
   if (now < session.phaseEndsAt) return false;
   if (session.status === 'countdown') {
-    beginQuestion(session, 0, now);
+    if (!advanceTimeline(session, 0, now)) endSession(session, now);
     return true;
   }
   if (session.status === 'question') {
     revealCurrentQuestion(session, now);
+    return true;
+  }
+  if (session.status === 'video') {
+    const nextIndex = (session.currentTimelineIndex ?? -1) + 1;
+    if (!advanceTimeline(session, nextIndex, now)) endSession(session, now);
     return true;
   }
   return false;
@@ -477,23 +624,33 @@ export function revealCurrentQuestion(session, now = Date.now()) {
 }
 
 export function nextQuestion(session, now = Date.now()) {
+  if (session.status === 'video') {
+    const nextIndex = (session.currentTimelineIndex ?? -1) + 1;
+    if (!advanceTimeline(session, nextIndex, now)) {
+      throw new QuizError('There is no next timeline segment.', 409);
+    }
+    return session;
+  }
   if (session.status === 'question') revealCurrentQuestion(session, now);
   if (session.status !== 'leaderboard') throw new QuizError('Reveal the current question before moving on.', 409);
-  const nextIndex = session.currentQuestionIndex + 1;
-  if (nextIndex >= session.questions.length) throw new QuizError('This was the final question. Finish the quiz to show the podium.', 409);
-  beginQuestion(session, nextIndex, now);
+  const timeline = ensureTimeline(session);
+  const nextIndex = (session.currentTimelineIndex ?? -1) + 1;
+  if (!advanceTimeline(session, nextIndex, now)) {
+    throw new QuizError('This was the final question. Finish the quiz to show the podium.', 409);
+  }
   return session;
 }
 
 export function endSession(session, now = Date.now()) {
   if (session.status === 'ended') return session;
   if (session.status === 'question') revealCurrentQuestion(session, now);
-  if (session.status === 'countdown' || session.status === 'lobby') {
+  if (session.status === 'countdown' || session.status === 'lobby' || session.status === 'stopped') {
     session.startedAt = session.startedAt || now;
   }
   session.status = 'ended';
   session.endedAt = now;
   session.phaseEndsAt = null;
+  if (session.backgroundMusic) session.backgroundMusic.playing = false;
   session.finalLeaderboard = rankParticipants(session);
   session.podium = session.finalLeaderboard.slice(0, 10);
   return session;
