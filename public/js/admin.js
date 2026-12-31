@@ -1,1357 +1,1624 @@
 // NJMS Quiz Up — host / admin panel.
 import {
-  api, openStream, getAdminToken, setAdminToken, clearAdminToken, setUnauthorizedHandler, ApiError
+  api, openStream, getAdminToken, setAdminToken, clearAdminToken, setUnauthorizedHandler
 } from './api.js';
 import {
   esc, icons, toast, openModal, confirmDialog, spinnerBox, emptyBox,
-  setFormError, setFormSuccess, withBusy, typeLabel, fmtNum, fmtDate, fmtDateTime,
-  fmtResponseMs, initials, fullName
+  setFormError, withBusy, typeLabel, fmtNum, fmtDate, fmtDateTime,
+  fmtResponseMs, fullName
 } from './ui.js';
 
-const TEHSILS = ['Akhnoor', 'Jammu North', 'Jammu South', 'Nagrota', 'RS Pura', 'Bishnah', 'Bhalwal', 'Chowki Choura', 'Dansal', 'Khour', 'Mishriwala', 'Other'];
-const TYPE_OPTIONS = [
-  ['single', 'Single choice'], ['multiple', 'Multiple select'], ['truefalse', 'True / False'],
-  ['image', 'Photo question'], ['video', 'Video question'], ['text', 'Typed answer']
-];
-const STATUS_PILL = {
-  lobby: ['pill-live', 'Lobby open'], countdown: ['pill-warn', 'Countdown'], question: ['pill-live', 'Question live'],
-  leaderboard: ['pill-violet', 'Leaderboard'], ended: ['pill-idle', 'Ended']
+// All admin requests authenticate with the admin token.
+const adm = {
+  get: (path) => api.get(path, { admin: true }),
+  post: (path, body) => api.post(path, body ?? {}, { admin: true }),
+  put: (path, body) => api.put(path, body ?? {}, { admin: true }),
+  del: (path) => api.del(path, { admin: true }),
+  upload: (file) => api.upload('/api/admin/upload', file, { admin: true })
 };
 
 const NAV = [
-  { id: 'console', label: 'Live console', ico: 'bolt' },
-  { id: 'quizzes', label: 'Quizzes', ico: 'list' },
-  { id: 'sessions', label: 'Sessions & history', ico: 'history' },
-  { id: 'leaderboard', label: 'Leaderboard', ico: 'trophy' },
-  { id: 'participants', label: 'Participants', ico: 'users' },
-  { id: 'broadcast', label: 'Broadcast', ico: 'megaphone' },
-  { id: 'ads', label: 'Ad banners', ico: 'image' },
-  { id: 'settings', label: 'Settings', ico: 'settings' }
+  { key: 'console', label: 'Live console', icon: 'live' },
+  { key: 'quizzes', label: 'Quizzes & questions', icon: 'list' },
+  { key: 'sessions', label: 'Sessions & history', icon: 'history' },
+  { key: 'leaderboard', label: 'Leaderboard', icon: 'trophy' },
+  { key: 'participants', label: 'Participants', icon: 'users' },
+  { key: 'broadcast', label: 'Broadcast', icon: 'megaphone' },
+  { key: 'ads', label: 'Ads', icon: 'image' },
+  { key: 'settings', label: 'Settings', icon: 'settings' }
 ];
 
-function totalSeconds(endsAt, serverNow) { return Math.max(0, Math.ceil((endsAt - serverNow) / 1000)); }
-function mmss(s) { s = Math.max(0, Math.floor(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
-function fmtCountdown(s) {
-  s = Math.max(0, s);
-  if (s <= 0) return '0:00';
-  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s} second${s === 1 ? '' : 's'}`;
+const VIEW_TITLES = {
+  console: 'Live console', quizzes: 'Quizzes & questions', sessions: 'Sessions & history',
+  leaderboard: 'Leaderboard', participants: 'Participants', broadcast: 'Broadcast',
+  ads: 'Sponsored ads', settings: 'Settings'
+};
+
+const STATUS_PILL = {
+  lobby: 'pill-live', countdown: 'pill-warn', question: 'pill-live',
+  leaderboard: 'pill-violet', ended: 'pill-idle'
+};
+const STATUS_LABEL = {
+  lobby: 'Lobby open', countdown: 'Countdown', question: 'Question live',
+  leaderboard: 'Leaderboard', ended: 'Ended'
+};
+
+let uidCounter = 0;
+function rid(prefix = 'o') {
+  uidCounter += 1;
+  return `${prefix}_${Date.now().toString(36)}${uidCounter.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
-function adminUrl() { return location.origin + location.pathname + '#/admin'; }
-function lines(text) { return String(text || '').split('\n').map((s) => s.trim()).filter(Boolean); }
 
-function typePreviewIcon(type) {
-  return { image: 'image', video: 'video' }[type] || 'list';
+function parseRoute() {
+  let h = location.hash || '';
+  if (h === '#/admin' || h === '#/admin/' || h === '') return { view: 'console', sub: null };
+  if (h.startsWith('#/admin/')) h = h.slice('#/admin/'.length);
+  else h = h.replace(/^#\/?/, '');
+  const [rawView, rawSub] = h.split('/');
+  let view = 'console';
+  try { view = decodeURIComponent(rawView || 'console'); } catch { view = rawView || 'console'; }
+  let sub = null;
+  if (rawSub) {
+    const clean = rawSub.split('?')[0];
+    try { sub = decodeURIComponent(clean); } catch { sub = clean; }
+  }
+  return { view, sub };
 }
 
-export function mountAdmin(root) {
-  let disposed = false;
-  let stream = null;
-  let live = null;
-  let clockOffset = 0;
-  let clockTimer = null;
-  let auxKey = '';
-  let cur = { view: viewFromHash(), quizId: null, sessionId: null };
-  let quizzes = [];
-  let ads = [];
-  let broadcasts = [];
-  let users = [];
-  let sessions = [];
-  let adminSession = null;
-  let quizDraft = null;
-  let adDraft = null;
-  let attemptsCache = null;
+function fmtClock(secs) {
+  if (secs >= 60) return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  return `${secs}s`;
+}
 
-  const cleanups = [];
-  const on = (target, type, fn) => { target.addEventListener(type, fn); cleanups.push(() => target.removeEventListener(type, fn)); };
+function tableHtml(headers, rows) {
+  return `<div class="table-wrap"><table class="table">
+    <thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table></div>`;
+}
 
-  setUnauthorizedHandler(() => {
+export function createAdminApp(root) {
+  const state = {
+    me: null,               // { username, usingDefaultPassword }
+    live: null,             // adminLiveState
+    clockOffset: 0,
+    lastLiveKey: '',
+    liveSig: '',
+    stream: null,
+    pollTimer: null,
+    clockTimer: null,
+    refreshTimer: null,
+    loading: new Set(),
+    loadError: {},
+    quizzes: null,          // quiz summaries
+    quizDraft: null,        // { id|null, key, quiz }
+    sessions: null,         // session summaries
+    sessionView: null,      // { id, session, answers, quiz }
+    users: null,            // { list, total }
+    userQuery: '',
+    broadcasts: null,
+    bcDraft: '',
+    ads: null,
+    config: null,
+    lobbyVideoDraft: null,  // { sessionId, value }
+    disposed: false
+  };
+
+  // ---------- auth plumbing ----------
+  setUnauthorizedHandler((info) => {
+    if (state.disposed) return;
+    if (!info || !info.admin || info.path === '/api/admin/login') return;
+    if (!getAdminToken()) return;
     clearAdminToken();
-    dispose();
-    toast('Session expired. Please sign in again.', 'warning');
+    resetData();
+    stopLive();
+    state.me = null;
+    toast('Your host session expired. Please sign in again.', 'warning');
+    render();
   });
 
-  function dispose() {
-    disposed = true;
-    if (clockTimer) clearInterval(clockTimer);
-    if (stream) stream.close();
-    cleanups.forEach((f) => f());
-  }
-  on(window, 'hashchange', () => { cur.view = viewFromHash(); cur.quizId = null; cur.sessionId = null; quizDraft = null; adDraft = null; attemptsCache = null; render(); });
-
-  root.innerHTML = '<div class="app-loading">' + spinnerBox('Loading admin panel…') + '</div>';
-
-  function boot() {
-    if (!getAdminToken()) return renderLogin();
-    api.adminAuth().then((d) => {
-      if (disposed) return;
-      toast(`Welcome back, ${d.me?.username || 'admin'}`, 'success');
-      startLive();
-      render();
-    }).catch((e) => {
-      if (disposed) return;
-      if (e instanceof ApiError && e.status === 401) return;
-      root.innerHTML = '<div class="auth-wrap">' + emptyBox('warn', 'Admin panel unavailable', esc(e.message || 'Try again shortly.')) + '</div>';
-    });
+  function resetData() {
+    state.live = null; state.lastLiveKey = ''; state.liveSig = '';
+    state.quizzes = null; state.quizDraft = null;
+    state.sessions = null; state.sessionView = null;
+    state.users = null; state.userQuery = '';
+    state.broadcasts = null; state.bcDraft = '';
+    state.ads = null; state.config = null;
+    state.loading.clear(); state.loadError = {};
+    state.lobbyVideoDraft = null;
   }
 
-  // ---------- login ----------
-  function renderLogin() {
-    root.innerHTML = `
-      <div class="auth-wrap">
-        <section class="card auth-card" style="max-width:440px">
-          <div class="brand" style="margin-bottom:14px"><img class="brand-mark" src="/logo.svg" alt=""><span class="brand-text"><strong>NJMS Quiz Up</strong><span>Host admin panel</span></span></div>
-          <h2 class="h3">Sign in to host</h2>
-          <p class="muted" style="margin:6px 0 14px">Enter the admin password${'${ADMIN_USERNAME ? ` (user: ${ADMIN_USERNAME})` : ''}'}.</p>
-          <div id="lgErr" class="form-err" hidden></div>
-          <form id="lgForm" novalidate>
-            <label class="label" for="lgUser">Admin username</label>
-            <input class="input" id="lgUser" name="username" autocomplete="username" required>
-            <label class="label" for="lgPass" style="margin-top:10px">Admin password</label>
-            <input class="input" id="lgPass" name="password" type="password" autocomplete="current-password" required>
-            <button class="btn btn-primary btn-block" id="lgBtn" type="submit" style="margin-top:14px">${icons.lock}Sign in</button>
-          </form>
-          <p class="hint" style="margin-top:12px">Participants use the <a href="#/">user portal</a> instead.</p>
-        </section>
-      </div>`;
-    const form = root.querySelector('#lgForm');
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const err = root.querySelector('#lgErr');
-      err.hidden = true;
-      const fd = new FormData(form);
-      const username = String(fd.get('username') || '').trim();
-      const password = String(fd.get('password') || '');
-      if (!username || !password) { setFormError(err, 'Enter username and password.'); return; }
-      const btn = form.querySelector('#lgBtn');
-      try {
-        const d = await withBusy(btn, () => api.adminLogin({ username, password }));
-        setAdminToken(d.token);
-        toast('Signed in as host', 'success');
-        cur = { view: viewFromHash(), quizId: null, sessionId: null };
-        startLive();
-        render();
-      } catch (ex) {
-        setFormError(err, ex.message || 'Login failed.');
-      }
-    });
+  // ---------- navigation ----------
+  function go(hash) {
+    if (location.hash === hash || (!location.hash && hash === '#/admin')) render();
+    else location.hash = hash;
   }
 
-  // ---------- live stream ----------
-  function applyLive(data) {
-    if (!data || !data.counts) return;
-    live = data;
-    if (data.serverTime) clockOffset = data.serverTime - Date.now();
-    const sess = data.activeSession;
-    const key = sess ? `${sess.id}|${sess.status}|${sess.currentQuestionIndex}|${sess.respondedAt || ''}|${sess.participants?.length || 0}` : 'none';
-    const viewKey = `${sess ? sess.videoUrl || '' : ''}|${sess ? sess.status : ''}|${sess ? sess.id : ''}`;
-    if (viewKey !== auxKey) { auxKey = viewKey; }
-    if (cur.sessionId && sess && sess.id === cur.sessionId && adminSession) {
-      adminSession = { ...adminSession, ...sess };
-    }
-    if (key !== lastLiveKey) { lastLiveKey = key; render(); }
-    else updateCountdown();
-  }
-  let lastLiveKey = null;
-
-  function startLive() {
-    if (stream) return;
-    stream = openStream('/api/admin/stream', {
+  // ---------- live state (SSE + polling fallback) ----------
+  function ensureLive() {
+    if (state.stream || state.pollTimer || state.disposed) return;
+    if (!state.clockTimer) state.clockTimer = setInterval(tickClock, 200);
+    if (typeof EventSource === 'undefined') { startPolling(); return; }
+    const es = openStream('/api/admin/stream', {
       admin: true,
       events: {
-        'admin-state': (data) => applyLive(data),
-        'broadcast': (b) => { refreshBroadcasts(); toast(`Broadcast sent: ${b.message || ''}`, 'info'); }
+        'admin-state': (d) => applyLive(d),
+        'broadcast': (b) => onBroadcastEvent(b)
       },
-      onStatus: (ok) => {
-        if (!ok && !disposed && getAdminToken()) { setTimeout(() => { if (!disposed) connectFallback(); }, 3000); }
+      onStatus: (s) => { if (s === 'error') scheduleStateRefresh(); }
+    });
+    if (!es) { startPolling(); return; }
+    state.stream = es;
+    refreshLive();
+  }
+
+  function startPolling() {
+    if (state.pollTimer || state.disposed) return;
+    refreshLive();
+    state.pollTimer = setInterval(() => { refreshLive(); }, 2500);
+  }
+
+  async function refreshLive() {
+    try {
+      const d = await adm.get('/api/admin/state');
+      applyLive(d);
+    } catch { /* transient; stream or next poll retries */ }
+  }
+
+  function scheduleStateRefresh() {
+    if (state.refreshTimer || state.disposed) return;
+    state.refreshTimer = setTimeout(() => {
+      state.refreshTimer = null;
+      if (state.disposed) return;
+      if (!state.stream || state.stream.readyState === 2) {
+        if (state.stream) {
+          try { state.stream.close(); } catch { /* ignore */ }
+          state.stream = null;
+          startPolling();
+        }
+        refreshLive();
       }
-    });
-    clockTimer = setInterval(updateCountdown, 250);
+    }, 1800);
   }
 
-  let fallbackTimer = null;
-  function connectFallback() {
-    if (disposed || fallbackTimer) return;
-    fallbackTimer = setInterval(async () => {
-      if (disposed) { clearInterval(fallbackTimer); fallbackTimer = null; return; }
-      try { applyLive(await api.adminStreamState()); } catch { /* ignore */ }
-    }, 3000);
+  function liveKey() {
+    const s = state.live?.activeSession;
+    if (!s) return 'none';
+    return [s.id, s.status, s.currentQuestionIndex, s.participantCount, s.onlineCount,
+      s.answeredCount, s.phaseEndsAt || 0, s.phaseStartedAt || 0, s.videoUrl || ''].join('|');
   }
 
-  function viewFromHash() {
-    const seg = (location.hash || '').replace(/^#\/?/, '').split('/');
-    if (seg[0] === 'admin') seg.shift();
-    const v = (seg[0] || 'console');
-    return NAV.some((n) => n.id === v) ? v : 'console';
+  function applyLive(data) {
+    if (!data || state.disposed) return;
+    state.live = data;
+    state.clockOffset = (typeof data.serverTime === 'number' ? data.serverTime : Date.now()) - Date.now();
+    const s = data.activeSession || null;
+    const sig = s ? `${s.id}|${s.status}` : 'none';
+    const sigChanged = sig !== state.liveSig;
+    state.liveSig = sig;
+    const key = liveKey();
+    const changed = key !== state.lastLiveKey;
+    state.lastLiveKey = key;
+    updateLiveChrome();
+    if (!changed) return;
+    const input = root.querySelector('[data-lobby-video]');
+    if (input) state.lobbyVideoDraft = { sessionId: s?.id || null, value: input.value };
+    const r = parseRoute();
+    if (r.view === 'console') {
+      paintView();
+    } else if (r.view === 'leaderboard') {
+      const viewing = state.sessionView?.id || r.sub;
+      if (sigChanged || (s && viewing === s.id)) paintView();
+    } else if (r.view === 'sessions') {
+      if (!r.sub && sigChanged) { state.sessions = null; paintView(); }
+      else if (r.sub && state.sessionView && s && state.sessionView.id === s.id) {
+        state.sessionView = null;
+        paintView();
+      }
+    }
   }
 
-  function updateCountdown() {
-    root.querySelectorAll('[data-countdown]').forEach((el) => {
-      const until = Number(el.getAttribute('data-countdown'));
-      if (!until) return;
-      el.textContent = fmtCountdown(totalSeconds(until, Date.now() + clockOffset));
-    });
-    root.querySelectorAll('[data-timerbar]').forEach((el) => {
-      const start = Number(el.getAttribute('data-start'));
-      const end = Number(el.getAttribute('data-end'));
-      const now = Date.now() + clockOffset;
-      const pct = end > start ? Math.max(0, Math.min(100, ((end - now) / (end - start)) * 100)) : 0;
-      el.style.width = `${pct}%`;
-    });
+  function tickClock() {
+    if (state.disposed || !root.querySelector('#dashView')) return;
+    const now = Date.now() + state.clockOffset;
+    const s = state.live?.activeSession;
+    const big = root.querySelector('[data-countdown-big]');
+    if (big && s && s.phaseEndsAt) {
+      big.textContent = fmtClock(Math.max(0, Math.ceil((s.phaseEndsAt - now) / 1000)));
+    }
+    const pill = root.querySelector('[data-countdown-pill]');
+    if (pill && s && s.phaseEndsAt) {
+      pill.textContent = `${Math.max(0, Math.ceil((s.phaseEndsAt - now) / 1000))}s left`;
+    }
+    const bar = root.querySelector('[data-timerbar]');
+    if (bar && s && s.status === 'question' && s.phaseEndsAt) {
+      const total = Math.max(1000, (s.phaseEndsAt - (s.phaseStartedAt || now)));
+      const left = Math.max(0, s.phaseEndsAt - now);
+      bar.style.width = `${Math.max(0, Math.min(100, (left / total) * 100))}%`;
+    }
   }
 
-  function stopTimerBar(start, end, cls = 'timerbar') {
-    const now = Date.now() + clockOffset;
-    const pct = end > start ? Math.max(0, Math.min(100, ((end - now) / (end - start)) * 100)) : 0;
-    return `<div class="${cls}"><span data-timerbar data-start="${start}" data-end="${end}" style="width:${pct}%"></span></div>`;
+  function updateLiveChrome() {
+    const pill = root.querySelector('[data-live-pill]');
+    if (!pill) return;
+    const s = state.live?.activeSession;
+    if (!s) {
+      pill.className = 'pill pill-idle';
+      pill.textContent = 'No live quiz';
+      return;
+    }
+    pill.className = `pill ${STATUS_PILL[s.status] || 'pill-idle'}`;
+    let text = STATUS_LABEL[s.status] || s.status;
+    if (s.status === 'question') text += ` · Q${(s.currentQuestionIndex || 0) + 1}/${s.totalQuestions}`;
+    if (s.status === 'lobby' || s.status === 'countdown' || s.status === 'question') text += ` · ${fmtNum(s.participantCount)} players`;
+    pill.textContent = text;
   }
 
-  // ---------- loaders ----------
-  async function loadQuizzes() { try { const d = await api.adminQuizzes(); quizzes = d.quizzes || []; } catch (e) { toast(e.message, 'danger'); } }
-  async function loadAds() { try { const d = await api.adminAds(); ads = d.ads || []; } catch (e) { toast(e.message, 'danger'); } }
-  async function refreshBroadcasts() { try { const d = await api.adminBroadcasts(); broadcasts = d.broadcasts || []; if (cur.view === 'broadcast') render(); } catch { /* ignore */ } }
-  async function loadUsers() { try { const d = await api.adminUsers(); users = d.users || []; } catch (e) { toast(e.message, 'danger'); } }
-  async function loadSessions() { try { const d = await api.adminSessions(); sessions = d.sessions || []; } catch (e) { toast(e.message, 'danger'); } }
-  async function loadDetail(sessionId) { try { adminSession = await api.adminSession(sessionId); } catch (e) { toast(e.message, 'danger'); adminSession = null; } }
+  // ---------- data loading ----------
+  async function loadOnce(key, fn) {
+    if (state.loading.has(key)) return;
+    state.loading.add(key);
+    try {
+      await fn();
+      delete state.loadError[key];
+    } catch (err) {
+      if (err?.status === 401) return;
+      state.loadError[key] = err?.message || 'Could not load data.';
+    } finally {
+      state.loading.delete(key);
+      if (!state.disposed) paintView();
+    }
+  }
 
-  // ---------- render ----------
-  function render() {
-    if (disposed || !getAdminToken()) return;
-    const title = NAV.find((n) => n.id === cur.view)?.label || 'Admin';
+  function needLoad(el, key, fn, text) {
+    const err = state.loadError[key];
+    if (err) {
+      el.innerHTML = `<div class="card"><h3>Could not load</h3><p class="muted">${esc(err)}</p>
+        <button class="btn btn-primary" data-retry type="button">Try again</button></div>`;
+      const b = el.querySelector('[data-retry]');
+      if (b) b.addEventListener('click', () => { delete state.loadError[key]; el.innerHTML = spinnerBox(text); loadOnce(key, fn); });
+      return;
+    }
+    el.innerHTML = spinnerBox(text);
+    loadOnce(key, fn);
+  }
+
+  // ---------- render entry ----------
+  function renderLogin(message) {
+    stopLive();
     root.innerHTML = `
-      <div class="dash">
-        <aside class="dash-side">
-          <a class="brand" href="#/admin"><img class="brand-mark" src="/logo.svg" alt=""><span class="brand-text"><strong>NJMS Quiz Up</strong><span>Host admin</span></span></a>
-          <nav class="dash-nav" aria-label="Admin sections">
-            ${NAV.map((n) => `<a class="dash-nav-item ${cur.view === n.id ? 'active' : ''}" href="#/admin/${n.id}">${icons[n.ico] || ''}<span>${esc(n.label)}</span></a>`).join('')}
-          </nav>
-          <div class="dash-side-foot">
-            <a class="dash-nav-item" href="#/">${icons.users}<span>Open user portal</span></a>
-            <button class="btn btn-ghost btn-block" id="adLogout" type="button">${icons.logout}Sign out</button>
-          </div>
-        </aside>
-        <div class="dash-main">
-          <div class="dash-top">
-            <div><h1 class="h2">${esc(title)}</h1><p class="hint" data-live-summary></p></div>
-            <div class="dash-top-actions"><a class="btn btn-secondary btn-sm" href="#/" target="_blank" rel="noopener">Open user portal</a></div>
-          </div>
-          <div id="adBody"></div>
+    <div class="auth-wrap">
+      <div class="auth-card">
+        <div class="brand"><div class="brand-mark">${icons.bolt}</div><div class="brand-name">NJMS Quiz Up</div></div>
+        <h2 class="auth-title">Host panel sign in</h2>
+        <p class="auth-sub">Set up quizzes, run the live quiz and control what participants see.</p>
+        ${message ? `<div class="form-error show" role="alert">${esc(message)}</div>` : ''}
+        <form id="adminLoginForm" class="form" novalidate>
+          <label class="field"><span>Username</span><input class="input" name="username" autocomplete="username" required /></label>
+          <label class="field"><span>Password</span><input class="input" name="password" type="password" autocomplete="current-password" required /></label>
+          <div class="form-error" role="alert"></div>
+          <button class="btn btn-primary btn-block btn-lg" type="submit">${icons.shield}<span>Sign in</span></button>
+        </form>
+        <div class="hint">The host account is configured with the <span class="mono">ADMIN_USERNAME</span> and <span class="mono">ADMIN_PASSWORD</span> environment variables.</div>
+        <a class="side-link" href="#/">← Back to the participant portal</a>
+      </div>
+    </div>`;
+    const form = root.querySelector('#adminLoginForm');
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const username = form.username.value.trim();
+      const password = form.password.value;
+      if (!username || !password) { setFormError(form, 'Enter your username and password.'); return; }
+      const btn = form.querySelector('button[type=submit]');
+      withBusy(btn, async () => {
+        try {
+          const res = await api.post('/api/admin/login', { username, password }, { admin: true });
+          setAdminToken(res.token);
+          resetData();
+          state.me = { username: res.username, usingDefaultPassword: Boolean(res.usingDefaultPassword) };
+          ensureLive();
+          toast('Signed in to the host panel.', 'success');
+          go('#/admin/console');
+        } catch (err) {
+          setFormError(form, err?.message || 'Sign in failed.');
+        }
+      });
+    });
+  }
+
+  let bootInFlight = false;
+  async function boot() {
+    if (bootInFlight) return;
+    bootInFlight = true;
+    try {
+      const me = await adm.get('/api/admin/me');
+      state.me = { username: me.username, usingDefaultPassword: Boolean(me.usingDefaultPassword) };
+      ensureLive();
+      render();
+    } catch (err) {
+      if (getAdminToken()) {
+        root.innerHTML = `<div class="app-loading"><div class="card">
+          <h3>Could not open the host panel</h3>
+          <p class="muted">${esc(err?.message || 'Network error. Please check your connection.')}</p>
+          <button class="btn btn-primary" id="bootRetry" type="button">Try again</button>
+        </div></div>`;
+        const b = root.querySelector('#bootRetry');
+        if (b) b.addEventListener('click', () => { root.innerHTML = `<div class="app-loading">${spinnerBox('Opening host panel…')}</div>`; boot(); });
+      }
+    } finally {
+      bootInFlight = false;
+    }
+  }
+
+  function render() {
+    if (state.disposed) return;
+    if (!getAdminToken()) {
+      state.me = null;
+      renderLogin();
+      return;
+    }
+    if (!state.me) {
+      root.innerHTML = `<div class="app-loading">${spinnerBox('Opening host panel…')}</div>`;
+      boot();
+      return;
+    }
+    ensureLive();
+    renderShell();
+  }
+
+  function renderShell() {
+    const r = parseRoute();
+    const title = VIEW_TITLES[r.view] || 'Host panel';
+    root.innerHTML = `
+    <div class="dash">
+      <aside class="dash-side">
+        <a class="dash-brand" href="#/admin/console"><span class="brand-mark">${icons.bolt}</span><span class="dash-brand-text"><strong>NJMS Quiz Up</strong><small>host panel</small></span></a>
+        <nav class="dash-nav" aria-label="Host panel">
+          ${NAV.map((n) => `<a class="dash-nav-item${r.view === n.key || (r.view === 'quizzes' && n.key === 'quizzes') ? ' active' : ''}" href="#/admin/${n.key}">${icons[n.icon]}<span>${esc(n.label)}</span></a>`).join('')}
+        </nav>
+        <div class="dash-side-foot">
+          <a class="dash-nav-item" href="#/">${icons.user}<span>Participant portal</span></a>
+          <button class="dash-nav-item" id="adminLogout" type="button">${icons.logout}<span>Sign out</span></button>
         </div>
-      </div>`;
-    root.querySelector('#adLogout').addEventListener('click', doLogout);
-    const body = root.querySelector('#adBody');
-    updateSummary();
-    body.innerHTML = spinnerBox('Loading…');
-    const v = cur.view;
-    Promise.resolve()
-      .then(() => {
-        if (v === 'console') return renderConsole(body);
-        if (v === 'quizzes') return renderQuizzes(body);
-        if (v === 'sessions') return renderSessions(body);
-        if (v === 'leaderboard') return renderLeaderboard(body);
-        if (v === 'participants') return renderParticipants(body);
-        if (v === 'broadcast') return renderBroadcast(body);
-        if (v === 'ads') return renderAds(body);
-        if (v === 'settings') return renderSettings(body);
-      })
-      .catch((e) => { if (!disposed) { body.innerHTML = emptyBox('warn', 'Could not load this section', esc(e.message || 'Try again.')); } });
+      </aside>
+      <main class="dash-main">
+        <header class="dash-top">
+          <div><h1 class="dash-title">${esc(title)}</h1>
+            <div class="dash-sub">Signed in as ${esc(state.me?.username || 'admin')} · NJMS Quiz Up host panel</div></div>
+          <div class="dash-top-actions"><span class="pill pill-idle" data-live-pill>…</span></div>
+        </header>
+        <div id="dashView" class="dash-view"></div>
+      </main>
+    </div>`;
+    const logout = root.querySelector('#adminLogout');
+    if (logout) logout.addEventListener('click', () => {
+      clearAdminToken();
+      resetData();
+      stopLive();
+      state.me = null;
+      toast('Signed out.', 'info');
+      if (location.hash === '#/admin') render(); else go('#/admin');
+    });
+    paintView();
+    updateLiveChrome();
+    tickClock();
   }
 
-  function updateSummary() {
-    const el = root.querySelector('[data-live-summary]');
-    if (!el || !live) return;
-    const s = live.activeSession;
-    const liveNow = s && s.status !== 'ended';
-    const parts = [
-      liveNow ? 'Live now' : 'No live session',
-      `${fmtNum(live.counts.users)} participants`,
-      `${fmtNum(live.counts.quizzes)} quizzes`,
-      `Server time ${new Date(Date.now() + clockOffset).toLocaleTimeString()}`
-    ];
-    if (s && liveNow) parts[1] = `${fmtNum(s.participantCount)} in the live session`;
-    el.textContent = parts.join(' · ');
-  }
-
-  async function doLogout() {
-    try { await api.adminLogout(); } catch { /* ignore */ }
-    clearAdminToken();
-    dispose();
-    toast('Signed out', 'info');
-    root.innerHTML = '';
-    root.appendChild(document.createElement('div')).id = 'x';
-    root.innerHTML = '';
-    // remount login in place
-    const holder = root;
-    const fresh = mountLoginOnly(holder);
-    void fresh;
-  }
-
-  function mountLoginOnly(holder) {
-    // Simple re-entry: re-render login without a full page reload.
-    holder.innerHTML = '';
-    const tmp = document.createElement('div');
-    tmp.className = 'admin-login-root';
-    holder.appendChild(tmp);
-    const oldRoot = rootRef;
-    void oldRoot;
-    renderLoginInto(tmp);
-    return tmp;
-  }
-  const rootRef = root;
-
-  function renderLoginInto(holder) {
-    // Reuse renderLogin by temporarily pointing root-like operations at holder.
-    const prev = root;
-    // renderLogin writes to closure `root`; duplicate lightweight login instead.
-    void prev; void holder;
-    location.reload();
+  function paintView() {
+    const el = root.querySelector('#dashView');
+    if (!el || state.disposed) return;
+    const r = parseRoute();
+    updateLiveChrome();
+    try {
+      if (r.view === 'quizzes') { if (r.sub) paintQuizEditor(el, r.sub); else paintQuizzes(el); }
+      else if (r.view === 'sessions') { if (r.sub) paintSessionDetail(el, r.sub); else paintSessions(el); }
+      else if (r.view === 'leaderboard') paintLeaderboard(el, r);
+      else if (r.view === 'participants') paintParticipants(el);
+      else if (r.view === 'broadcast') paintBroadcast(el);
+      else if (r.view === 'ads') paintAds(el);
+      else if (r.view === 'settings') paintSettings(el);
+      else paintConsole(el);
+    } catch (err) {
+      console.error('[admin] paint error', err);
+      el.innerHTML = `<div class="card"><h3>Could not render this screen</h3><p class="muted">${esc(err?.message || String(err))}</p></div>`;
+    }
   }
 
   // ---------- LIVE CONSOLE ----------
-  async function renderConsole(body) {
-    await loadQuizzes();
-    if (disposed) return;
-    const draw = () => { if (!disposed && cur.view === 'console') drawConsole(root.querySelector('#adBody')); };
-    draw();
-    renderConsole._draw = draw;
-  }
-
-  function drawConsole(body) {
-    if (!body) return;
-    const s = live?.activeSession || null;
-    const liveNow = s && s.status !== 'ended';
-    if (!liveNow) {
-      const defaultQuiz = s?.quizId || quizzes[0]?.id || '';
-      body.innerHTML = `
-        <div class="grid grid-2">
-          <section class="card">
-            <div class="card-head"><div><h2 class="h3">Start a live quiz</h2><p class="hint">Pick a quiz, open the lobby and let participants join.</p></div></div>
-            ${quizzes.length ? `
-              <label class="label" for="stQuiz">Quiz</label>
-              <select class="input" id="stQuiz">${quizzes.map((q) => `<option value="${esc(q.id)}" ${q.id === defaultQuiz ? 'selected' : ''}>${esc(q.title)} · ${q.questions.length} question${q.questions.length === 1 ? '' : 's'}${q.status === 'published' ? '' : ' (draft)'}</option>`).join('')}</select>
-              <label class="label" for="stVideo" style="margin-top:10px">Lobby / countdown video URL (optional)</label>
-              <input class="input" id="stVideo" placeholder="https://… or /uploads/…">
-              <div class="row" style="margin-top:14px; gap:8px; flex-wrap:wrap">
-                <button class="btn btn-primary" id="stStart" type="button">${icons.bolt}Open lobby</button>
-                <a class="btn btn-secondary" href="#/admin/quizzes">Manage quizzes</a>
-                <a class="btn btn-ghost" href="#/admin/quizzes/new">${icons.plus}New quiz</a>
-              </div>
-              ${s ? `<p class="hint" style="margin-top:10px">Last session: <strong>${esc(s.title)}</strong> — ${STATUS_PILL[s.status]?.[1] || s.status}${s.questionResult ? '' : ''}</p>` : '<p class="hint" style="margin-top:10px">No quiz has been hosted yet.</p>'}
-            ` : emptyBox('list', 'No quizzes yet', 'Create a quiz and add questions first. <a href="#/admin/quizzes/new">Create a quiz</a>')}
-          </section>
-          <section class="card">
-            <div class="card-head"><div><h2 class="h3">Hosting tips</h2></div></div>
-            <ul class="tip-list">
-              <li><strong>Lobby</strong> — participants who are signed in see a Join button. Share the portal link while the lobby is open.</li>
-              <li><strong>Countdown</strong> — a short 3-2-1 before question 1. Lobby video keeps playing if set.</li>
-              <li><strong>Question</strong> — the timer runs automatically and closes when it reaches 0. Correct answers appear only after you reveal.</li>
-              <li><strong>Leaderboard</strong> — shown after every reveal. The next question starts only when you click it.</li>
-              <li><strong>End quiz</strong> — freezes final standings, saves every attempt to participants' history.</li>
-            </ul>
-          </section>
-        </div>`;
-      const sel = body.querySelector('#stQuiz');
-      const vid = body.querySelector('#stVideo');
-      const btn = body.querySelector('#stStart');
-      if (btn) btn.addEventListener('click', async () => {
-        const quizId = sel.value;
-        if (!quizId) return;
-        try {
-          const d = await withBusy(btn, () => api.adminCreateSession({ quizId, videoUrl: vid.value.trim() }));
-          adminSession = d.session || null;
-          cur.sessionId = adminSession?.id || null;
-          toast('Lobby is open — waiting for participants', 'success');
-          try { applyLive(await api.adminStreamState()); } catch { /* ignore */ }
-          await refreshDash();
-        } catch (e) { toast(e.message || 'Could not open lobby', 'danger'); }
-      });
+  function paintConsole(el) {
+    if (!state.live) {
+      el.innerHTML = spinnerBox('Connecting to live state…');
+      ensureLive();
+      refreshLive();
       return;
     }
-    void drawConsole; // keep reference stable
+    const s = state.live.activeSession;
+    if (s && s.status !== 'ended') { renderLiveConsole(el, s); return; }
+    renderConsoleSetup(el, s && s.status === 'ended' ? s : null);
+  }
 
-    const status = s.status;
-    const pill = STATUS_PILL[status] || ['pill-live', status];
-    const q = s.currentQuestion;
-    const pct = status === 'question' && s.phaseStartsAt && s.phaseEndsAt
-      ? Math.max(0, Math.min(100, ((s.phaseEndsAt - (Date.now() + clockOffset)) / (s.phaseEndsAt - s.phaseStartsAt)) * 100))
-      : 0;
-    const answeredPct = s.participantCount ? Math.round((s.answeredCount / s.participantCount) * 100) : 0;
+  function endedSummaryHtml(session) {
+    const board = session.leaderboard || [];
+    const top = board.slice(0, 3);
+    return `<div class="card">
+      <div class="card-head"><h3 class="card-title">${icons.trophy} Last finished quiz</h3><span class="pill pill-idle">Ended</span></div>
+      <div class="bold">${esc(session.title)}</div>
+      <div class="muted small">${fmtNum(session.participantCount)} participants · ${fmtNum(session.totalQuestions)} questions · finished ${esc(fmtDateTime(session.endedAt))}</div>
+      ${top.length ? `<div class="podium mt-16">${top.map((r, i) => `<div class="podium-item"><div class="podium-rank">#${r.rank || i + 1}</div><div class="podium-name">${esc(r.name)} ${esc(r.surname)}</div><div class="podium-score">${fmtNum(r.score)} pts</div></div>`).join('')}</div>`
+        : `<div class="muted mt-16">No participants joined this session.</div>`}
+      <div class="action-row mt-16">
+        <a class="btn btn-ghost btn-sm" href="#/admin/leaderboard/${encodeURIComponent(session.id)}">${icons.trophy}<span>Full leaderboard</span></a>
+        <a class="btn btn-ghost btn-sm" href="#/admin/sessions/${encodeURIComponent(session.id)}">${icons.history}<span>Session report</span></a>
+      </div>
+    </div>`;
+  }
 
-    let stageHtml = '';
-    if (status === 'lobby') {
-      const video = s.videoUrl ? `<video class="lobby-video" src="${esc(s.videoUrl)}" muted loop autoplay playsinline></video>` : '';
-      stageHtml = `
-        <div class="stage stage-lobby">
-          ${video}
-          <div class="stage-overlay">
-            <span class="pill pill-live">Lobby open</span>
-            <h2 class="stage-title">${esc(s.title)}</h2>
-            <div class="stat-row">
-              <div class="stat"><strong>${fmtNum(s.participantCount)}</strong><span>Joined</span></div>
-              <div class="stat"><strong>${fmtNum(s.onlineCount)}</strong><span>Online now</span></div>
-              <div class="stat"><strong>${fmtNum(s.totalQuestions)}</strong><span>Questions</span></div>
-            </div>
-            <p class="stage-note">Participants join from the user portal. Start the countdown when you're ready.</p>
-            <div class="stage-actions">
-              <button class="btn btn-primary" id="acStart" type="button">${icons.bolt}Start countdown</button>
-              <button class="btn btn-danger-soft" id="acEnd" type="button">${icons.stop}End quiz</button>
-            </div>
-          </div>
-        </div>`;
-    } else if (status === 'countdown') {
-      stageHtml = `
-        <div class="stage stage-countdown">
-          ${s.videoUrl ? `<video class="lobby-video" src="${esc(s.videoUrl)}" muted loop autoplay playsinline></video>` : ''}
-          <div class="stage-overlay">
-            <span class="pill pill-warn">Countdown</span>
-            <h2 class="stage-title">Get ready…</h2>
-            <p class="stage-note">Question 1 starts in <strong data-countdown="${s.phaseEndsAt}">${fmtCountdown(totalSeconds(s.phaseEndsAt, Date.now() + clockOffset))}</strong></p>
-            <div class="stage-actions">
-              <button class="btn btn-danger-soft" id="acEnd" type="button">${icons.stop}End quiz</button>
-            </div>
-          </div>
-        </div>`;
-    } else if (status === 'question' && q) {
-      const media = q.mediaUrl
-        ? (q.type === 'video' || q.mediaType === 'video'
-            ? `<video class="q-media" src="${esc(q.mediaUrl)}" controls playsinline preload="metadata"></video>`
-            : `<img class="q-media" src="${esc(q.mediaUrl)}" alt="">`)
-        : '';
-      const opts = (q.options || []).map((o) => {
-        const good = (q.correctOptionIds || []).includes(o.id);
-        return `<div class="opt ${good ? 'opt-correct' : ''}"><div class="opt-mark">${good ? icons.check : ''}</div><div class="opt-label">${esc(o.text)}</div></div>`;
-      }).join('');
-      const correct = q.correctText
-        ? `<div class="answer-reveal"><span class="pill pill-success">Accepted</span><span>${esc(q.correctText)}</span></div>` : '';
-      stageHtml = `
-        <div class="stage stage-question">
-          <div class="stage-overlay stage-overlay-top">
-            <div class="q-top">
-              <span class="pill pill-live">Q${q.index + 1} / ${q.total} · ${esc(typeLabel(q.type))}</span>
-              <span class="timer-pill ${pct > 20 ? '' : 'timer-low'}"><strong data-countdown="${s.phaseEndsAt}">${mmss(totalSeconds(s.phaseEndsAt, Date.now() + clockOffset))}</strong></span>
-            </div>
-            ${stopTimerBar(s.phaseStartsAt || s.phaseEndsAt - 1000, s.phaseEndsAt)}
-            <h2 class="stage-title">${esc(q.text)}</h2>
-            ${media}
-            ${opts ? `<div class="opts-list">${opts}</div>` : ''}
-            ${correct}
-            <div class="stage-actions">
-              <button class="btn btn-primary" id="acNext" type="button">${icons.trophy}Show leaderboard</button>
-              <button class="btn btn-danger-soft" id="acEnd" type="button">${icons.stop}End quiz</button>
-            </div>
-          </div>
-        </div>`;
-    } else if (status === 'leaderboard' && q) {
-      const board = s.leaderboard || [];
-      stageHtml = `
-        <div class="stage stage-board">
-          <div class="stage-overlay stage-overlay-top">
-            <div class="q-top">
-              <span class="pill pill-violet">Leaderboard after Q${q.index + 1}</span>
-              <span class="timer-pill">${esc(typeLabel(q.type))}</span>
-            </div>
-            <h2 class="stage-title">${esc(q.text)}</h2>
-            ${q.correctText ? `<div class="answer-reveal"><span class="pill pill-success">Answer</span><span>${esc(q.correctText)}</span></div>` : ''}
-            ${correctOptionsHtml(q)}
-            <div class="adb-board" data-admin-board>
-              ${boardRowsHtml(board, 10)}
-            </div>
-            <div class="stage-actions">
-              ${s.hasNextQuestion
-                ? `<button class="btn btn-primary" id="acNextQuestion" type="button">${icons.bolt}Next question</button>`
-                : `<button class="btn btn-primary" id="acFinish" type="button">${icons.trophy}Show final results</button>`}
-              <button class="btn btn-danger-soft" id="acEnd" type="button">${icons.stop}End quiz</button>
-            </div>
-          </div>
-        </div>`;
-    } else {
-      const podium = (s.finalLeaderboard || s.leaderboard || []).slice(0, 5);
-      stageHtml = `
-        <div class="stage stage-ended">
-          <div class="stage-overlay stage-overlay-top">
-            <span class="pill pill-success">Quiz ended</span>
-            <h2 class="stage-title">${esc(s.title)}</h2>
-            <p class="stage-note">${fmtNum(s.participantCount)} participants · ${fmtNum(s.totalQuestions)} questions${s.endedAt ? ' · ended ' + fmtDateTime(s.endedAt) : ''}</p>
-            <div class="adb-board">
-              ${podium.length ? boardRowsHtml(podium, 5) : '<p class="hint">No participants joined this session.</p>'}
-            </div>
-            <div class="stage-actions">
-              <a class="btn btn-primary" href="#/admin/sessions">View session history</a>
-              <a class="btn btn-secondary" href="#/admin/console">Start a new quiz</a>
-            </div>
-          </div>
-        </div>`;
+  function renderConsoleSetup(el, endedSession) {
+    if (!state.quizzes) {
+      return needLoad(el, 'quizzes', async () => {
+        const d = await adm.get('/api/admin/quizzes');
+        state.quizzes = d.quizzes || [];
+      }, 'Loading quizzes…');
     }
-
-    const ps = s.participants || [];
-    const myList = s.participants ? s.participants.map((p) => {
-      const notAnswered = status === 'question' && !p.answeredCurrent;
-      return `<div class="adb-row">
-        <div class="avatar avatar-sm">${esc(initials(p.name, p.surname))}</div>
-        <div class="adb-name"><strong>${esc(fullName(p))}</strong><span class="hint">${esc(p.tehsil || '—')}${p.online ? ' · online' : ' · offline'}</span></div>
-        <div class="adb-score">${fmtNum(p.score || 0)} pts</div>
-        <div class="pill ${p.answeredCurrent ? 'pill-success' : (notAnswered ? 'pill-warn' : 'pill-idle')}">${p.answeredCurrent ? 'Answered' : (notAnswered ? 'Waiting' : '—')}</div>
-      </div>`;
-    }).join('') : '';
-    const answeredPill = status === 'question'
-      ? `<span class="pill pill-live">${fmtNum(s.answeredCount)} / ${fmtNum(s.participantCount)} answered</span>` : '';
-    const bodyHtml = `
-      ${stageHtml}
-      <div class="grid grid-2" style="margin-top:14px">
-        <section class="card">
-          <div class="card-head">
-            <div><h2 class="h3">Participants <span class="pill pill-idle">${fmtNum(s.participantCount)}</span></h2></div>
-            ${answeredPill}
-          </div>
-          ${ps.length ? `<div class="adb-list">${myList}</div>` : '<p class="hint">No one has joined yet. Share the user portal link as soon as the lobby is open.</p>'}
-        </section>
-        <section class="card">
-          <div class="card-head"><div><h2 class="h3">Question flow</h2><p class="hint">${esc(s.title)}</p></div><span class="pill ${pill[0]}">${esc(pill[1])}</span></div>
+    const quizzes = state.quizzes || [];
+    const ready = quizzes.filter((q) => (q.questionCount || 0) > 0);
+    const selectable = ready.length ? ready : quizzes;
+    const quizOptions = selectable.map((q) => `<option value="${esc(q.id)}">${esc(q.title)} · ${fmtNum(q.questionCount || 0)} question${(q.questionCount || 0) === 1 ? '' : 's'}</option>`).join('');
+    el.innerHTML = `
+    <div class="grid grid-2 console-grid">
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">${icons.play} Host a live quiz</h3></div>
+        ${selectable.length ? `
+        <form id="startLiveForm" class="form" novalidate>
+          <label class="field"><span>Quiz</span><select class="input" name="quizId" required>${quizOptions}</select></label>
+          <label class="field"><span>Lobby video URL <span class="faint">(optional)</span></span><input class="input" name="videoUrl" type="url" placeholder="https://example.com/welcome.mp4" /></label>
+          <div class="form-error" role="alert"></div>
+          <button class="btn btn-lg btn-primary" type="submit">${icons.bolt}<span>Open lobby</span></button>
+        </form>
+        <div class="hint">Opening the lobby makes the “Join quiz” button appear in the participant portal for signed-in users. Questions begin only when you press Start quiz.</div>
+        ` : `<p class="muted">No quizzes yet. Create a quiz and add questions to get started.</p>
+        <a class="btn btn-primary" href="#/admin/quizzes/new">${icons.plus}<span>Create a quiz</span></a>`}
+      </section>
+      <div class="side-col">
+        ${endedSession ? endedSummaryHtml(endedSession) : `
+        <div class="card">
+          <div class="card-head"><h3 class="card-title">${icons.info} How the live flow works</h3></div>
           <ol class="flow-list">
-            ${(s.questions || []).map((x, i) => {
-              const cls = i === s.currentQuestionIndex && !['ended', 'lobby'].includes(status) ? 'flow-item current' : (i < s.currentQuestionIndex ? 'flow-item done' : 'flow-item');
-              return `<li class="${cls}"><span class="flow-num">${i + 1}</span><span class="flow-text">${esc(x.text)}</span><span class="pill pill-idle">${esc(typeLabel(x.type))} · ${x.timerSeconds || s.defaultTimerSeconds}s</span></li>`;
-            }).join('')}
+            <li><span class="flow-num">1</span><div><strong>Open the lobby</strong><div class="muted small">Signed-in participants get a “Join quiz” button instantly.</div></div></li>
+            <li><span class="flow-num">2</span><div><strong>Start the quiz</strong><div class="muted small">A short countdown runs, then the first timed question opens for everyone at once.</div></div></li>
+            <li><span class="flow-num">3</span><div><strong>Reveal or let the timer end</strong><div class="muted small">Faster correct answers earn more points. The live leaderboard appears after every question.</div></div></li>
+            <li><span class="flow-num">4</span><div><strong>Next question, then finish</strong><div class="muted small">The final leaderboard is saved to every participant’s quiz history.</div></div></li>
           </ol>
-          <div class="hint" style="margin-top:8px">${answeredPill ? answeredPct + '% of participants have answered' : 'Reveal a question to push the live leaderboard to every screen.'}</div>
-        </section>
-      </div>`;
-
-    body.innerHTML = bodyHtml;
-
-    const bind = (id, fn) => { const el = body.querySelector(id); if (el) el.addEventListener('click', (e) => fn(e, el)); };
-    bind('#acStart', (e, el) => act(async () => {
-      const d = await withBusy(el, () => api.adminAction(s.id, 'start'));
-      adminSession = d.session || adminSession;
-      await refreshDash();
-    }, 'Countdown started'));
-    bind('#acEnd', async (e, el) => {
-      const ok = await confirmDialog({ title: 'End this quiz?', message: 'Final standings will be saved and every participant\'s history updated.', confirmLabel: 'End quiz', danger: true });
-      if (!ok) return;
-      act(async () => {
-        const d = await withBusy(el, () => api.adminAction(s.id, 'end'));
-        adminSession = d.session || adminSession;
-        await refreshDash();
-      }, 'Quiz ended and saved');
+        </div>`}
+      </div>
+    </div>`;
+    const form = el.querySelector('#startLiveForm');
+    if (form) form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const quizId = form.quizId.value;
+      const videoUrl = form.videoUrl.value.trim();
+      const btn = form.querySelector('button[type=submit]');
+      withBusy(btn, async () => {
+        try {
+          const d = await adm.post('/api/admin/sessions', { quizId });
+          if (videoUrl && d.session) {
+            await adm.post(`/api/admin/sessions/${encodeURIComponent(d.session.id)}/video`, { url: videoUrl });
+          }
+          toast('Lobby opened — waiting for participants.', 'success');
+          state.quizzes = null;
+          if (d.session && state.live) {
+            state.live = { ...state.live, activeSession: d.session };
+            state.lastLiveKey = liveKey();
+          }
+          refreshLive();
+          paintView();
+        } catch (err) { setFormError(form, err?.message || 'Could not open the lobby.'); }
+      });
     });
-    bind('#acNext', (e, el) => act(async () => {
-      const d = await withBusy(el, () => api.adminAction(s.id, 'reveal'));
-      adminSession = d.session || adminSession;
-      await refreshDash();
-    }, 'Leaderboard is live'));
-    bind('#acNextQuestion', (e, el) => act(async () => {
-      const d = await withBusy(el, () => api.adminAction(s.id, 'next'));
-      adminSession = d.session || adminSession;
-      await refreshDash();
-    }, 'Next question is live'));
-    bind('#acFinish', (e, el) => act(async () => {
-      const d = await withBusy(el, () => api.adminAction(s.id, 'end'));
-      adminSession = d.session || adminSession;
-      await refreshDash();
-    }, 'Final results are live'));
-
-    // keep the sidebar participants poll in sync
-    ps.forEach(() => {});
   }
 
-  function correctOptionsHtml(q) {
-    const ids = q.correctOptionIds || [];
-    if (!ids.length || !q.options?.length) return '';
-    return `<div class="answers-strip">${q.options.filter((o) => ids.includes(o.id)).map((o) => `<span class="pill pill-success">${esc(o.text)}</span>`).join('')}</div>`;
+  function participantRowHtml(p, isQuestion) {
+    return `<div class="adb-row">
+      <span class="dot${p.online ? ' dot-on' : ''}"></span>
+      <div class="adb-name"><strong>${esc(fullName(p))}</strong><span class="adb-sub">${esc(p.tehsil || '—')} · ${fmtNum(p.score || 0)} pts</span></div>
+      <span class="adb-score">${isQuestion ? (p.answeredCurrent ? `+${fmtNum(p.currentPoints ?? 0)}` : '…') : ''}</span>
+    </div>`;
   }
 
-  function boardRowsHtml(board, limit = 10) {
-    if (!board || !board.length) return '<p class="hint">No scores yet.</p>';
-    return board.slice(0, limit).map((r) => `
-      <div class="lb-row ${r.rank <= 3 ? 'lb-top' : ''}">
-        <span class="lb-rank rank-${r.rank}">${r.rank}</span>
-        <div class="lb-who"><strong>${esc(fullName(r))}</strong><span class="hint">${esc(r.tehsil || '—')} · ${fmtNum(r.correctCount || 0)} correct</span></div>
-        <span class="lb-score">${fmtNum(r.score || 0)}</span>
-      </div>`).join('');
+  function lobbyStageHtml(s) {
+    const draft = state.lobbyVideoDraft && state.lobbyVideoDraft.sessionId === s.id
+      ? state.lobbyVideoDraft.value
+      : (s.videoUrl || '');
+    return `<section class="card stage">
+      <div class="stage-head"><span class="pill pill-live">Lobby open</span></div>
+      <h2 class="stage-title">${esc(s.title)}</h2>
+      <p class="muted">${esc(s.description || 'Waiting for participants to join the quiz.')}</p>
+      <div class="grid grid-4 mt-16">
+        <div class="stat"><div class="stat-label">Joined</div><div class="stat-value">${fmtNum(s.participantCount)}</div></div>
+        <div class="stat"><div class="stat-label">Online</div><div class="stat-value">${fmtNum(s.onlineCount)}</div></div>
+        <div class="stat"><div class="stat-label">Questions</div><div class="stat-value">${fmtNum(s.totalQuestions)}</div></div>
+        <div class="stat"><div class="stat-label">Countdown</div><div class="stat-value">${fmtNum(s.countdownSeconds || 0)}s</div></div>
+      </div>
+      <div class="stage-actions">
+        <button class="btn btn-primary btn-lg" data-act="start" type="button">${icons.play}<span>Start quiz</span></button>
+        <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>Cancel session</span></button>
+      </div>
+      <form id="lobbyVideoForm" class="row video-form" novalidate>
+        <input class="input grow" name="videoUrl" data-lobby-video type="url" placeholder="Lobby video URL (optional, https://…)" value="${esc(draft)}" />
+        <button class="btn btn-ghost" type="submit">${icons.check}<span>Save video</span></button>
+      </form>
+      <div class="hint">Participants waiting in the lobby watch this video. Use a direct https video file such as an .mp4 — leave blank for no video.</div>
+    </section>`;
   }
 
-  async function act(fn, okMsg) {
-    try { await fn(); toast(okMsg, 'success'); } catch (e) { toast(e.message || 'Action failed', 'danger'); }
+  function countdownStageHtml(s) {
+    return `<section class="card stage stage-center">
+      <div class="eyebrow">${esc(s.title)}</div>
+      <div class="big-countdown" data-countdown-big>…</div>
+      <p class="muted">${fmtNum(s.participantCount)} participants are in. The first question opens automatically when the countdown reaches zero.</p>
+      <div class="stage-actions">
+        <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
+      </div>
+    </section>`;
   }
 
-  async function refreshDash() {
-    try { applyLive(await api.adminStreamState()); } catch { /* ignore */ }
-    render();
+  function questionStageHtml(s, q) {
+    if (!q) return `<section class="card stage"><div class="muted">Loading question…</div></section>`;
+    const timer = (s.phaseEndsAt && s.phaseStartedAt)
+      ? Math.max(1, Math.round((s.phaseEndsAt - s.phaseStartedAt) / 1000))
+      : (q.timerSeconds || s.defaultTimerSeconds || 10);
+    const options = q.options || [];
+    const opts = options.map((o, i) => `<div class="opt"><span class="opt-mark">${String.fromCharCode(65 + i)}</span><span class="opt-label">${esc(o.text)}</span></div>`).join('');
+    const media = q.mediaUrl && q.mediaType === 'image'
+      ? `<div class="q-media"><img src="${esc(q.mediaUrl)}" alt="Question image" /></div>`
+      : q.mediaUrl && q.mediaType === 'video'
+        ? `<div class="q-media"><video src="${esc(q.mediaUrl)}" controls muted playsinline></video></div>`
+        : '';
+    const keyHtml = q.type === 'text'
+      ? `<div class="bold">${esc(q.correctText || '—')}</div>${(q.acceptedAnswers && q.acceptedAnswers.length) ? `<div class="muted small">Also accepted: ${esc(q.acceptedAnswers.join(', '))}</div>` : ''}`
+      : `<div class="bold">${esc(options.filter((o) => (q.correctOptionIds || []).includes(o.id)).map((o) => o.text).join(' · ') || '—')}</div>`;
+    return `<section class="card stage">
+      <div class="stage-head">
+        <span class="pill pill-live">Question ${(q.index || 0) + 1} of ${fmtNum(q.total || s.totalQuestions)}</span>
+        <span class="pill pill-violet">${esc(typeLabel(q.type))}</span>
+        <span class="pill pill-warn" data-countdown-pill>—</span>
+      </div>
+      <h2 class="stage-title">${esc(q.text)}</h2>
+      ${media}
+      ${q.type === 'text' ? `<div class="answer-reveal"><span class="eyebrow">Typed answer question</span><div class="muted">Participants type their answer and submit before the timer ends.</div></div>` : `<div class="opts-list">${opts}</div>`}
+      <div class="timerbar"><div class="timerbar-fill" data-timerbar style="width:100%"></div></div>
+      <div class="grid grid-3 mt-16">
+        <div class="stat"><div class="stat-label">Answered</div><div class="stat-value">${fmtNum(q.answeredCount || 0)} / ${fmtNum(q.totalParticipants ?? s.participantCount ?? 0)}</div></div>
+        <div class="stat"><div class="stat-label">Points</div><div class="stat-value">${fmtNum(q.points || 10)}</div></div>
+        <div class="stat"><div class="stat-label">Timer</div><div class="stat-value">${fmtNum(timer)}s</div></div>
+      </div>
+      <details class="answer-key"><summary>Answer key (host only — players cannot see this)</summary>${keyHtml}</details>
+      <div class="stage-actions">
+        <button class="btn btn-primary" data-act="reveal" type="button">${icons.eye}<span>Reveal answer now</span></button>
+        <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
+      </div>
+      <div class="hint">The question closes automatically when the timer ends — or press Reveal to stop the timer early and show the leaderboard.</div>
+    </section>`;
+  }
+
+  function leaderboardStageHtml(s, q) {
+    const board = s.leaderboard || [];
+    const hasNext = ((s.currentQuestionIndex || 0) + 1) < (s.totalQuestions || 0);
+    const rows = board.slice(0, 12).map((r) => `<div class="adb-row">
+      <span class="rank-badge">${r.rank}</span>
+      <div class="adb-name"><strong>${esc(r.name)} ${esc(r.surname)}</strong><span class="adb-sub">${esc(r.tehsil || '—')} · ${fmtNum(r.correctCount || 0)} correct</span></div>
+      <span class="adb-score">${fmtNum(r.score)}</span>
+    </div>`).join('');
+    const answer = q
+      ? (q.type === 'text'
+        ? (q.correctText || '—')
+        : ((q.options || []).filter((o) => (q.correctOptionIds || []).includes(o.id)).map((o) => o.text).join(' · ') || '—'))
+      : '';
+    return `<section class="card stage">
+      <div class="stage-head">
+        <span class="pill pill-violet">Leaderboard on screen</span>
+        ${q ? `<span class="pill pill-idle">After question ${(q.index || 0) + 1} of ${fmtNum(q.total || s.totalQuestions)}</span>` : ''}
+      </div>
+      <h2 class="stage-title">${esc(s.title)}</h2>
+      ${answer ? `<div class="muted">Correct answer: <strong>${esc(answer)}</strong></div>` : ''}
+      <div class="adb-list mt-16">${rows || '<div class="muted small">No scores yet.</div>'}</div>
+      <div class="stage-actions">
+        <button class="btn btn-primary btn-lg" data-act="next" type="button">${hasNext ? icons.play : icons.trophy}<span>${hasNext ? 'Next question' : 'Show final results'}</span></button>
+        <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
+      </div>
+      <div class="hint">${hasNext ? 'The leaderboard stays on participants’ screens until you open the next question.' : 'Showing final results publishes the final leaderboard and saves the attempt to every participant’s history.'}</div>
+    </section>`;
+  }
+
+  function renderLiveConsole(el, s) {
+    const q = s.currentQuestion;
+    const ps = s.participants || [];
+    let main;
+    if (s.status === 'lobby') main = lobbyStageHtml(s);
+    else if (s.status === 'countdown') main = countdownStageHtml(s);
+    else if (s.status === 'question') main = questionStageHtml(s, q);
+    else main = leaderboardStageHtml(s, q);
+    el.innerHTML = `
+    <div class="grid grid-2 console-grid">
+      ${main}
+      <aside class="side-col">
+        <section class="card">
+          <div class="card-head"><h3 class="card-title">${icons.users} In the room</h3><span class="pill pill-idle">${fmtNum(s.onlineCount || 0)} online</span></div>
+          <div class="adb-list">
+            ${ps.length ? ps.slice(0, 80).map((p) => participantRowHtml(p, s.status === 'question')).join('')
+              : '<div class="muted small">No one has joined yet. The “Join quiz” button appears in the participant portal while the lobby is open.</div>'}
+          </div>
+          ${ps.length > 80 ? `<div class="hint">Showing the first 80 of ${fmtNum(ps.length)} participants.</div>` : ''}
+        </section>
+      </aside>
+    </div>`;
+    el.querySelectorAll('[data-act]').forEach((btn) => btn.addEventListener('click', () => onConsoleAction(btn, s)));
+    const vf = el.querySelector('#lobbyVideoForm');
+    if (vf) vf.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const url = vf.videoUrl.value.trim();
+      const b = vf.querySelector('button[type=submit]');
+      withBusy(b, async () => {
+        try {
+          const d = await adm.post(`/api/admin/sessions/${encodeURIComponent(s.id)}/video`, { url });
+          state.lobbyVideoDraft = { sessionId: s.id, value: url };
+          if (d.session && state.live) {
+            state.live = { ...state.live, activeSession: d.session };
+            state.lastLiveKey = liveKey();
+          }
+          toast(url ? 'Lobby video saved.' : 'Lobby video cleared.', 'success');
+          paintView();
+        } catch (err) { toast(err?.message || 'Could not save the video.', 'danger'); }
+      });
+    });
+    tickClock();
+  }
+
+  async function onConsoleAction(btn, s) {
+    const act = btn.dataset.act;
+    if (act === 'end') {
+      const ok = await confirmDialog({
+        title: 'End this quiz session?',
+        message: 'Participants will see the final leaderboard and this attempt is saved to their quiz history.',
+        confirmLabel: 'End quiz',
+        danger: true
+      });
+      if (!ok) return;
+    }
+    await withBusy(btn, async () => {
+      try {
+        const d = await adm.post(`/api/admin/sessions/${encodeURIComponent(s.id)}/${act}`, {});
+        if (d.session && state.live) {
+          state.live = { ...state.live, activeSession: d.session };
+          state.lastLiveKey = liveKey();
+        }
+        if (d.message) toast(d.message, 'info');
+        else if (act === 'start') toast('Quiz started.', 'success');
+        else if (act === 'reveal') toast('Answer revealed — leaderboard is live.', 'success');
+        else if (act === 'next') toast('Next question is live.', 'success');
+        else if (act === 'end') { toast('Quiz ended. Final results published.', 'success'); state.sessions = null; }
+        if (act === 'start' || act === 'end' || act === 'next') state.quizzes = null;
+        state.lobbyVideoDraft = null;
+        paintView();
+        refreshLive();
+      } catch (err) { toast(err?.message || 'Action failed.', 'danger'); }
+    });
   }
 
   // ---------- QUIZZES ----------
-  async function renderQuizzes(body) {
-    await loadQuizzes();
-    if (disposed) return;
-    const hasFilters = cur.quizId === 'new' || cur.quizId;
-    if (hasFilters) {
-      if (cur.quizId === 'new' || !quizDraft || quizDraft.id !== cur.quizId) {
-        if (cur.quizId === 'new') {
-          quizDraft = { id: null, quiz: { title: 'Untitled quiz', description: '', defaultTimerSeconds: 10, countdownSeconds: 5, status: 'draft', questions: [] } };
-        } else {
-          body.innerHTML = spinnerBox('Loading quiz…');
-          try { quizDraft = await api.adminQuiz(cur.quizId); } catch (e) { toast(e.message, 'danger'); cur.quizId = null; quizDraft = null; return renderQuizzes(body); }
-        }
-      }
-      renderQuizEditor(body);
-      return;
+  function paintQuizzes(el) {
+    if (!state.quizzes) {
+      return needLoad(el, 'quizzes', async () => {
+        const d = await adm.get('/api/admin/quizzes');
+        state.quizzes = d.quizzes || [];
+      }, 'Loading quizzes…');
     }
-    body.innerHTML = `
-      <section class="card">
-        <div class="card-head">
-          <div><h2 class="h3">All quizzes</h2><p class="hint">${quizzes.length} quiz${quizzes.length === 1 ? '' : 'zes'} in the library</p></div>
-          <button class="btn btn-primary" id="qNew" type="button">${icons.plus}New quiz</button>
-        </div>
-        ${quizzes.length ? `<div class="qgrid">${quizzes.map(quizCardHtml).join('')}</div>` : emptyBox('list', 'No quizzes yet', 'Create your first quiz, add questions with their own timers, then open a live lobby.')}
-      </section>`;
-    body.querySelector('#qNew').addEventListener('click', () => { cur.quizId = 'new'; quizDraft = null; render(); });
-    body.querySelectorAll('[data-edit-quiz]').forEach((el) => el.addEventListener('click', () => { cur.quizId = el.getAttribute('data-edit-quiz'); quizDraft = null; render(); }));
-    body.querySelectorAll('[data-host-quiz]').forEach((el) => el.addEventListener('click', async () => {
-      const quizId = el.getAttribute('data-host-quiz');
-      const quiz = quizzes.find((q) => q.id === quizId);
+    const list = state.quizzes || [];
+    el.innerHTML = `
+    <div class="stack">
+      <div class="action-row">
+        <a class="btn btn-primary" href="#/admin/quizzes/new">${icons.plus}<span>New quiz</span></a>
+        <button class="btn btn-ghost" data-refresh type="button">${icons.clock}<span>Refresh</span></button>
+      </div>
+      ${list.length ? `<div class="grid grid-2">${list.map(quizCardHtml).join('')}</div>`
+        : `<div class="card">${emptyBox(icons.list, 'No quizzes yet', 'Create your first quiz, add timed questions of different types, then host it live from the live console.')}</div>`}
+    </div>`;
+    el.querySelector('[data-refresh]')?.addEventListener('click', () => { state.quizzes = null; paintView(); });
+    el.querySelectorAll('[data-del-quiz]').forEach((b) => b.addEventListener('click', async () => {
+      const quiz = list.find((q) => q.id === b.dataset.delQuiz);
       if (!quiz) return;
-      if (!quiz.questions.length) return toast('Add at least one question first.', 'warning');
-      const active = live?.activeSession;
-      if (active && active.status !== 'ended') return toast('A live session is already running. End it first.', 'warning');
-      try {
-        await withBusy(el, () => api.adminCreateSession({ quizId }));
-        toast('Lobby is open', 'success');
-        cur.view = 'console'; location.hash = '#/admin/console';
-        await refreshDash();
-      } catch (e) { toast(e.message, 'danger'); }
-    }));
-    body.querySelectorAll('[data-dup-quiz]').forEach((el) => el.addEventListener('click', async () => {
-      try { await withBusy(el, () => api.adminDuplicateQuiz(el.getAttribute('data-dup-quiz'))); toast('Quiz duplicated', 'success'); await renderQuizzes(body); } catch (e) { toast(e.message, 'danger'); }
-    }));
-    body.querySelectorAll('[data-del-quiz]').forEach((el) => el.addEventListener('click', async () => {
-      const id = el.getAttribute('data-del-quiz');
-      const q = quizzes.find((x) => x.id === id);
-      const ok = await confirmDialog({ title: 'Delete this quiz?', message: `“${q?.title || 'Quiz'}” and its questions will be removed. Past session records stay in history.`, confirmLabel: 'Delete quiz', danger: true });
+      const ok = await confirmDialog({
+        title: 'Delete this quiz?',
+        message: `“${quiz.title}” and its ${fmtNum(quiz.questionCount || 0)} questions will be permanently removed. Past session reports stay available.`,
+        confirmLabel: 'Delete quiz',
+        danger: true
+      });
       if (!ok) return;
-      try { await withBusy(el, () => api.adminDeleteQuiz(id)); toast('Quiz deleted', 'success'); await renderQuizzes(body); } catch (e) { toast(e.message, 'danger'); }
+      await withBusy(b, async () => {
+        try {
+          await adm.del(`/api/admin/quizzes/${encodeURIComponent(quiz.id)}`);
+          state.quizzes = null;
+          if (state.quizDraft?.id === quiz.id) state.quizDraft = null;
+          toast('Quiz deleted.', 'success');
+          paintView();
+        } catch (err) { toast(err?.message || 'Delete failed.', 'danger'); }
+      });
     }));
   }
 
   function quizCardHtml(q) {
-    const pub = q.status === 'published';
-    return `
-      <article class="qcard">
-        <div class="qcard-top">
-          <div class="qcard-ico">${icons.typePreview ? typePreviewIcon('list') : icons.list}</div>
-          <span class="pill ${pub ? 'pill-success' : 'pill-idle'}">${pub ? 'Published' : 'Draft'}</span>
-        </div>
-        <h3 class="qcard-title">${esc(q.title)}</h3>
-        <p class="hint">${esc(q.description || 'No description')}</p>
-        <div class="qcard-meta">
-          <span>${fmtNum(q.questions.length)} question${q.questions.length === 1 ? '' : 's'}</span>
-          <span>· ${fmtNum(q.totalPoints || 0)} pts</span>
-          <span>· ${q.defaultTimerSeconds}s timer</span>
-        </div>
-        <div class="qcard-actions">
-          <button class="btn btn-primary btn-sm" type="button" data-host-quiz="${esc(q.id)}">Host live</button>
-          <button class="btn btn-secondary btn-sm" type="button" data-edit-quiz="${esc(q.id)}">Edit</button>
-          <button class="btn btn-ghost btn-sm" type="button" data-dup-quiz="${esc(q.id)}" aria-label="Duplicate">${icons.copy || icons.list}</button>
-          <button class="btn btn-ghost btn-sm text-danger" type="button" data-del-quiz="${esc(q.id)}" aria-label="Delete">${icons.trash}</button>
-        </div>
-      </article>`;
-  }
-
-  function renderQuizEditor(body) {
-    const d = quizDraft;
-    if (!d) { body.innerHTML = emptyBox('warn', 'Quiz not found', 'Go back to the quiz list.'); return; }
-    const qz = d.quiz;
-    const isNew = !d.id;
-    body.innerHTML = `
-      <div class="row" style="gap:10px; margin-bottom:12px">
-        <a class="btn btn-ghost btn-sm" href="#/admin/quizzes">← All quizzes</a>
+    const count = q.questionCount || 0;
+    return `<section class="card">
+      <div class="card-head"><h3 class="card-title">${esc(q.title)}</h3><span class="pill ${count ? 'pill-live' : 'pill-idle'}">${fmtNum(count)} question${count === 1 ? '' : 's'}</span></div>
+      <p class="muted small">${esc(q.description || 'No description.')}</p>
+      <div class="grid grid-3 mt-16">
+        <div class="stat"><div class="stat-label">Total points</div><div class="stat-value">${fmtNum(q.totalPoints || 0)}</div></div>
+        <div class="stat"><div class="stat-label">Default timer</div><div class="stat-value">${fmtNum(q.defaultTimerSeconds || 0)}s</div></div>
+        <div class="stat"><div class="stat-label">Updated</div><div class="stat-value small">${esc(fmtDate(q.updatedAt || q.createdAt))}</div></div>
       </div>
-      <section class="card">
-        <div class="card-head"><div><h2 class="h3">${isNew ? 'New quiz' : 'Edit quiz'}</h2><p class="hint">These settings apply to every question unless a question sets its own timer.</p></div></div>
-        <label class="label" for="qzTitle">Quiz title</label>
-        <input class="input" id="qzTitle" value="${esc(qz.title)}" maxlength="120" placeholder="e.g. Sunday GK Challenge">
-        <label class="label" for="qzDesc" style="margin-top:10px">Description (optional)</label>
-        <textarea class="input" id="qzDesc" rows="2" maxlength="400" placeholder="Shown on the lobby card">${esc(qz.description || '')}</textarea>
-        <div class="grid grid-2" style="gap:10px; margin-top:10px">
-          <div>
-            <label class="label" for="qzTimer">Default timer per question (seconds)</label>
-            <input class="input" id="qzTimer" type="number" min="5" max="300" value="${Number(qz.defaultTimerSeconds) || 10}">
-          </div>
-          <div>
-            <label class="label" for="qzCount">Start countdown (seconds)</label>
-            <input class="input" id="qzCount" type="number" min="0" max="30" value="${Number.isFinite(Number(qz.countdownSeconds)) ? Number(qz.countdownSeconds) : 5}">
-          </div>
-        </div>
-        <div class="row" style="gap:8px; margin-top:12px; flex-wrap:wrap">
-          <button class="btn btn-secondary" id="qzSave" type="button">${icons.save || icons.check}${isNew ? 'Create quiz' : 'Save details'}</button>
-          ${!isNew ? `<button class="btn btn-ghost" id="qzToggle" type="button">${qz.status === 'published' ? 'Unpublish' : 'Publish quiz'}</button>` : ''}
-        </div>
-        <div id="qzErr" class="form-err" hidden style="margin-top:8px"></div>
-      </section>
-
-      ${isNew ? '' : `
-      <section class="card" style="margin-top:14px">
-        <div class="card-head">
-          <div><h2 class="h3">Questions <span class="pill pill-idle">${fmtNum(qz.questions.length)}</span></h2><p class="hint">${fmtNum(qz.questions.reduce((s, q) => s + (Number(q.points) || 0), 0))} total points</p></div>
-          <button class="btn btn-primary" id="qaAdd" type="button">${icons.plus}Add question</button>
-        </div>
-        ${qz.questions.length ? `<div class="qlist">${qz.questions.map(questionRowHtml).join('')}</div>` : emptyBox('list', 'No questions yet', 'Add questions of any type — each keeps its own timer and points.')}
-      </section>`}`;
-
-    const titleEl = body.querySelector('#qzTitle');
-    const descEl = body.querySelector('#qzDesc');
-    const timerEl = body.querySelector('#qzTimer');
-    const countEl = body.querySelector('#qzCount');
-    const sync = () => { qz.title = titleEl.value.trim() || 'Untitled quiz'; qz.description = descEl.value.trim(); qz.defaultTimerSeconds = Number(timerEl.value) || 10; qz.countdownSeconds = Math.max(0, Number(countEl.value) || 0); };
-    [titleEl, descEl, timerEl, countEl].forEach((el) => el.addEventListener('input', sync));
-
-    body.querySelector('#qzSave').addEventListener('click', async (e) => {
-      const btn = e.currentTarget; sync();
-      const err = body.querySelector('#qzErr'); err.hidden = true;
-      if (!qz.title) { setFormError(err, 'Give the quiz a title.'); return; }
-      try {
-        if (isNew) {
-          const created = await withBusy(btn, () => api.adminCreateQuiz({ title: qz.title, description: qz.description, defaultTimerSeconds: qz.defaultTimerSeconds, countdownSeconds: qz.countdownSeconds }));
-          quizDraft = created; cur.quizId = created.id; toast('Quiz created — now add questions', 'success'); render();
-        } else {
-          quizDraft = await withBusy(btn, () => api.adminUpdateQuiz(d.id, { title: qz.title, description: qz.description, defaultTimerSeconds: qz.defaultTimerSeconds, countdownSeconds: qz.countdownSeconds }));
-          toast('Quiz saved', 'success');
-        }
-      } catch (ex) { setFormError(err, ex.message || 'Could not save'); }
-    });
-    const toggle = body.querySelector('#qzToggle');
-    if (toggle) toggle.addEventListener('click', async () => {
-      sync();
-      try {
-        if (qz.status === 'published') { quizDraft = await api.adminUpdateQuiz(d.id, { status: 'draft' }); toast('Moved to draft', 'info'); }
-        else {
-          if (!qz.questions.length) { toast('Add at least one question before publishing.', 'warning'); return; }
-          quizDraft = await api.adminUpdateQuiz(d.id, { status: 'published' }); toast('Quiz published — ready to host', 'success');
-        }
-        render();
-      } catch (ex) { toast(ex.message, 'danger'); }
-    });
-    const addBtn = body.querySelector('#qaAdd');
-    if (addBtn) addBtn.addEventListener('click', () => openQuestionModal(null, renderQuestionList));
-
-    function renderQuestionList() { if (!disposed) renderQuizEditor(root.querySelector('#adBody')); render(); }
-    body.querySelectorAll('[data-edit-q]').forEach((el) => el.addEventListener('click', () => {
-      const idx = Number(el.getAttribute('data-edit-q'));
-      openQuestionModal(idx, () => render());
-    }));
-    body.querySelectorAll('[data-move-up]').forEach((el) => el.addEventListener('click', async () => {
-      const idx = Number(el.getAttribute('data-move-up'));
-      if (idx <= 0) return;
-      const qs = quizDraft.quiz.questions;
-      [qs[idx - 1], qs[idx]] = [qs[idx], qs[idx - 1]];
-      quizDraft = await api.adminUpdateQuiz(d.id, { questions: qs.map(stripQuestion) }).catch(() => quizDraft);
-      render();
-    }));
-    body.querySelectorAll('[data-move-down]').forEach((el) => el.addEventListener('click', async () => {
-      const idx = Number(el.getAttribute('data-move-down'));
-      const qs = quizDraft.quiz.questions;
-      if (idx >= qs.length - 1) return;
-      [qs[idx], qs[idx + 1]] = [qs[idx + 1], qs[idx]];
-      quizDraft = await api.adminUpdateQuiz(d.id, { questions: qs.map(stripQuestion) }).catch(() => quizDraft);
-      render();
-    }));
-    body.querySelectorAll('[data-del-q]').forEach((el) => el.addEventListener('click', async () => {
-      const idx = Number(el.getAttribute('data-del-q'));
-      const qs = quizDraft.quiz.questions;
-      const q = qs[idx];
-      const ok = await confirmDialog({ title: 'Delete this question?', message: q?.text ? `“${q.text.slice(0, 80)}” will be removed from the quiz.` : '', confirmLabel: 'Delete', danger: true });
-      if (!ok) return;
-      qs.splice(idx, 1);
-      try { quizDraft = await api.adminUpdateQuiz(d.id, { questions: qs.map(stripQuestion) }); toast('Question removed', 'success'); render(); } catch (e) { toast(e.message, 'danger'); }
-    }));
-    // facts for openQuestionModal
-    quizDraft._isNew = isNew;
-    quizDraft._quizId = d.id;
+      <div class="action-row mt-16">
+        <a class="btn btn-ghost btn-sm" href="#/admin/quizzes/${encodeURIComponent(q.id)}">${icons.edit}<span>Edit & questions</span></a>
+        <button class="btn btn-ghost btn-sm" data-del-quiz="${esc(q.id)}" type="button">${icons.trash}<span>Delete</span></button>
+      </div>
+    </section>`;
   }
 
-  function stripQuestion(q) {
-    return {
-      id: q.id, type: q.type, text: q.text, options: q.options || [], correctOptionIds: q.correctOptionIds || [],
-      correctText: q.correctText || '', acceptedAnswers: q.acceptedAnswers || [], mediaUrl: q.mediaUrl || '',
-      points: q.points, timerSeconds: q.timerSeconds || 0
-    };
-  }
-
-  function questionRowHtml(q, i, arr) {
-    const optsCount = q.options?.length || 0;
-    const media = q.mediaUrl ? `<span class="pill pill-idle">${q.type === 'image' ? 'Photo' : 'Media'}</span>` : '';
-    return `
-      <div class="qrow" data-q="${esc(q.id || '')}">
-        <span class="qrow-num">${i + 1}</span>
-        <div class="qrow-main">
-          <p class="qrow-text">${esc(q.text)}</p>
-          <div class="qrow-meta">
-            <span class="pill pill-violet">${esc(typeLabel(q.type))}</span>
-            <span class="pill pill-idle">${fmtNum(q.points || 0)} pts</span>
-            <span class="pill pill-idle">${q.timerSeconds ? q.timerSeconds + 's timer' : 'quiz timer'}</span>
-            ${media}
-            ${optsCount ? `<span class="hint">${optsCount} options</span>` : ''}
-            ${q.correctText ? `<span class="hint">· answer: ${esc(q.correctText)}</span>` : ''}
-          </div>
-        </div>
-        <div class="qrow-actions">
-          <button class="btn btn-ghost btn-sm" type="button" data-edit-q="${i}" aria-label="Edit question">${icons.edit || icons.settings || 'Edit'}</button>
-          <button class="btn btn-ghost btn-sm" type="button" data-move-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">↑</button>
-          <button class="btn btn-ghost btn-sm" type="button" data-move-down="${i}" ${i === arr.length - 1 ? 'disabled' : ''} aria-label="Move down">↓</button>
-          <button class="btn btn-ghost btn-sm text-danger" type="button" data-del-q="${i}" aria-label="Delete question">${icons.trash}</button>
-        </div>
-      </div>`;
-  }
-
-  // ---------- QUESTION MODAL ----------
-  function openQuestionModal(editIndex, onDone) {
-    const qz = quizDraft.quiz;
-    const existing = editIndex != null ? qz.questions[editIndex] : null;
-    const q = existing ? { ...existing, options: (existing.options || []).map((o) => ({ ...o })), correctOptionIds: [...(existing.correctOptionIds || [])], acceptedAnswers: [...(existing.acceptedAnswers || [])] }
-      : { id: null, type: 'single', text: '', options: [{ id: 'a', text: '' }, { id: 'b', text: '' }, { id: 'c', text: '' }, { id: 'd', text: '' }], correctOptionIds: [], correctText: '', acceptedAnswers: [], mediaUrl: '', points: 10, timerSeconds: 0 };
-    let saveError = '';
-    const letters = ['a', 'b', 'c', 'd', 'e'];
-    if (q.type === 'truefalse' && (!q.options || !q.options.length)) q.options = [{ id: 'a', text: 'True' }, { id: 'b', text: 'False' }];
-
-    const modal = openModal(`
-      <div class="modal-head"><div><h3 class="h3">${existing ? 'Edit question' : 'Add question'}</h3><p class="hint">Question ${(editIndex != null ? editIndex : qz.questions.length) + 1} of ${qz.questions.length + (existing ? 0 : 1)}</p></div></div>
-      <div class="modal-body qm-form">
-        <div class="grid grid-2" style="gap:10px">
-          <div>
-            <label class="label" for="qmType">Question type</label>
-            <select class="input" id="qmType">${TYPE_OPTIONS.map(([v, l]) => `<option value="${v}" ${q.type === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          </div>
-          <div class="grid grid-2" style="gap:10px">
-            <div><label class="label" for="qmPoints">Points</label><input class="input" id="qmPoints" type="number" min="1" max="1000" value="${Number(q.points) || 10}"></div>
-            <div><label class="label" for="qmTimer">Timer (sec)</label><input class="input" id="qmTimer" type="number" min="0" max="300" value="${Number(q.timerSeconds) || 0}" title="0 = use quiz default"></div>
-          </div>
-        </div>
-        <label class="label" for="qmText" style="margin-top:10px">Question text</label>
-        <textarea class="input" id="qmText" rows="2" placeholder="Type the question participants will see">${esc(q.text)}</textarea>
-        <div id="qmTypeFields" style="margin-top:10px"></div>
-        <div id="qmErr" class="form-err" hidden style="margin-top:8px">${esc(saveError)}</div>
-        <div id="qmOk" class="form-ok" hidden></div>
-        <label class="label" for="qmUpload" style="margin-top:10px">Upload photo / video (optional)</label>
-        <input class="input" id="qmUpload" type="file" accept="image/*,video/*">
-        <p class="hint">Use this for photo and video questions, or upload an image after choosing the type. Max 40 MB.</p>
-        <div class="row" style="gap:8px; margin-top:14px; justify-content:flex-end">
-          <button class="btn btn-ghost" type="button" data-close>Cancel</button>
-          <button class="btn btn-primary" id="qmSave" type="button">${existing ? 'Save question' : 'Add question'}</button>
-        </div>
-      </div>`, { wide: true });
-
-    const $ = (sel) => modal.querySelector(sel);
-    const typeSel = $('#qmType');
-
-    function renderTypeFields() {
-      const box = $('#qmTypeFields');
-      if (q.type === 'single' || q.type === 'multiple') {
-        const multi = q.type === 'multiple';
-        box.innerHTML = `
-          <label class="label">Options <span class="hint">${multi ? 'Tick all correct options' : 'Tick the one correct option'}</span></label>
-          <div class="qm-opts" id="qmOpts">
-            ${q.options.map((o, i) => `
-              <div class="qm-opt" data-i="${i}">
-                <span class="qm-opt-key">${letters[i] || String.fromCharCode(97 + i)}</span>
-                <input class="input" data-opt-text="${i}" value="${esc(o.text)}" placeholder="Option ${i + 1}" maxlength="200">
-                <label class="qm-opt-check"><input type="checkbox" data-opt-correct="${i}" ${q.correctOptionIds.includes(o.id) ? 'checked' : ''}><span>${multi ? 'Correct' : 'Answer'}</span></label>
-                <button class="btn btn-ghost btn-sm text-danger" type="button" data-opt-remove="${i}" aria-label="Remove option" ${q.options.length <= 2 ? 'disabled' : ''}>${icons.trash}</button>
-              </div>`).join('')}
-          </div>
-          <button class="btn btn-secondary btn-sm" type="button" id="qmAddOpt" style="margin-top:6px">${icons.plus}Add option</button>`;
-        box.querySelectorAll('[data-opt-remove]').forEach((el) => el.addEventListener('click', () => {
-          const i = Number(el.getAttribute('data-opt-remove'));
-          const o = q.options[i];
-          q.options.splice(i, 1);
-          if (o) q.correctOptionIds = q.correctOptionIds.filter((id) => id !== o.id);
-          q.options = q.options.map((o2, j) => ({ ...o2, id: letters[j] || o2.id }));
-          // correct ids are letter-based; re-map by position
-          q.correctOptionIds = q.correctOptionIds.map((id) => (letters.includes(id) ? id : id));
-          renderTypeFields();
-        }));
-        $('#qmAddOpt').addEventListener('click', () => {
-          if (q.options.length >= 6) return toast('A question can have up to 6 options.', 'info');
-          q.options.push({ id: letters[q.options.length], text: '' });
-          renderTypeFields();
-        });
-        box.querySelectorAll('[data-opt-text]').forEach((el) => el.addEventListener('input', () => {
-          q.options[Number(el.getAttribute('data-opt-text'))].text = el.value;
-        }));
-        box.querySelectorAll('[data-opt-correct]').forEach((el) => el.addEventListener('change', () => {
-          const i = Number(el.getAttribute('data-opt-correct'));
-          const id = q.options[i].id;
-          if (!multi) {
-            q.correctOptionIds = el.checked ? [id] : [];
-            box.querySelectorAll('[data-opt-correct]').forEach((c, j) => { if (j !== i) c.checked = false; });
-          } else if (el.checked) q.correctOptionIds = [...new Set([...q.correctOptionIds, id])];
-          else q.correctOptionIds = q.correctOptionIds.filter((x) => x !== id);
-        }));
-      } else if (q.type === 'truefalse') {
-        q.options = [{ id: 'a', text: 'True' }, { id: 'b', text: 'False' }];
-        box.innerHTML = `
-          <label class="label">Correct answer</label>
-          <div class="qm-tf">
-            ${q.options.map((o, i) => `<label class="qm-opt"><span class="qm-opt-key">${i === 0 ? 'T' : 'F'}</span><span class="opt-label">${o.text}</span><input type="radio" name="qmTF" ${q.correctOptionIds[0] === o.id ? 'checked' : ''} value="${o.id}" data-tf="${i}"></label>`).join('')}
-          </div>`;
-        box.querySelectorAll('[data-tf]').forEach((el) => el.addEventListener('change', () => { if (el.checked) q.correctOptionIds = [el.value]; }));
-      } else if (q.type === 'text') {
-        box.innerHTML = `
-          <label class="label" for="qmCorrectText">Correct answer</label>
-          <input class="input" id="qmCorrectText" value="${esc(q.correctText || '')}" placeholder="Exact answer (case-insensitive)" maxlength="120">
-          <label class="label" for="qmAccepted" style="margin-top:8px">Other accepted answers (optional)</label>
-          <textarea class="input" id="qmAccepted" rows="2" placeholder="One per line — e.g. spellings, abbreviations">${esc((q.acceptedAnswers || []).join('\n'))}</textarea>
-          <p class="hint">Typed answers are compared ignoring case, spaces and punctuation.</p>`;
-        box.querySelector('#qmCorrectText').addEventListener('input', (e) => { q.correctText = e.target.value; });
-        box.querySelector('#qmAccepted').addEventListener('input', (e) => { q.acceptedAnswers = lines(e.target.value); });
-      } else {
-        // image / video
-        box.innerHTML = `
-          <label class="label" for="qmMedia">Media URL</label>
-          <input class="input" id="qmMedia" value="${esc(q.mediaUrl || '')}" placeholder="https://… or upload a file below" maxlength="500">
-          <p class="hint">${q.type === 'image' ? 'The photo is shown with the question. You can also add options below for a photo choice.' : 'The video plays with the question.'}</p>
-          <label class="label">Answer (if typed)</label>
-          <input class="input" id="qmCorrectText2" value="${esc(q.correctText || '')}" placeholder="Optional — leave blank to use options below" maxlength="120">
-          <div id="qmMediaOpts" style="margin-top:8px"></div>`;
-        box.querySelector('#qmMedia').addEventListener('input', (e) => { q.mediaUrl = e.target.value.trim(); });
-        box.querySelector('#qmCorrectText2').addEventListener('input', (e) => { q.correctText = e.target.value; });
-        const optsWrap = box.querySelector('#qmMediaOpts');
-        if (q.options && q.options.length) {
-          optsWrap.innerHTML = `<label class="label">Options (optional)</label>${q.options.map((o, i) => `<div class="qm-opt"><span class="qm-opt-key">${letters[i] || i + 1}</span><input class="input" data-mopt-text="${i}" value="${esc(o.text)}" placeholder="Option ${i + 1}"><label class="qm-opt-check"><input type="checkbox" data-mopt-correct="${i}" ${q.correctOptionIds.includes(o.id) ? 'checked' : ''}><span>Correct</span></label></div>`).join('')}`;
-          optsWrap.querySelectorAll('[data-mopt-text]').forEach((el) => el.addEventListener('input', () => { q.options[Number(el.getAttribute('data-mopt-text'))].text = el.value; }));
-          optsWrap.querySelectorAll('[data-mopt-correct]').forEach((el) => el.addEventListener('change', () => {
-            const i = Number(el.getAttribute('data-mopt-correct'));
-            const id = q.options[i].id;
-            if (q.type === 'image') q.correctOptionIds = el.checked ? [id] : [];
-            else q.correctOptionIds = el.checked ? [...new Set([...q.correctOptionIds, id])] : q.correctOptionIds.filter((x) => x !== id);
-            if (q.type === 'image') optsWrap.querySelectorAll('[data-mopt-correct]').forEach((c, j) => { if (j !== i) c.checked = false; });
-          }));
-        }
-      }
+  async function reloadQuiz(quizId) {
+    const d = await adm.get(`/api/admin/quizzes/${encodeURIComponent(quizId)}`);
+    if (state.quizDraft && state.quizDraft.id === quizId) {
+      state.quizDraft.quiz = d.quiz;
     }
-    renderTypeFields();
-
-    typeSel.addEventListener('change', () => {
-      q.type = typeSel.value;
-      if (q.type === 'truefalse') { q.options = [{ id: 'a', text: 'True' }, { id: 'b', text: 'False' }]; q.correctOptionIds = q.correctOptionIds.filter((x) => ['a', 'b'].includes(x)).slice(0, 1); if (!q.correctOptionIds.length) q.correctOptionIds = ['a']; }
-      if ((q.type === 'single' || q.type === 'multiple') && (!q.options || q.options.length < 2)) q.options = [{ id: 'a', text: 'True' }, { id: 'b', text: 'False' }, { id: 'c', text: '' }, { id: 'd', text: '' }];
-      if (q.type === 'multiple' && q.correctOptionIds.length === 1 && q.options.length < 2) q.correctOptionIds = [q.options[0].id];
-      renderTypeFields();
-    });
-
-    const upload = $('#qmUpload');
-    upload.addEventListener('change', async () => {
-      const file = upload.files[0];
-      if (!file) return;
-      if (file.size > 40 * 1024 * 1024) { setFormError($('#qmErr'), 'File is larger than 40 MB.'); upload.value = ''; return; }
-      const fd = new FormData(); fd.append('file', file);
-      const okEl = $('#qmOk'); okEl.hidden = true;
-      try {
-        const d = await api.adminUpload(fd);
-        q.mediaUrl = d.url;
-        if (file.type.startsWith('video/')) { q.type = 'video'; }
-        else if (q.type !== 'image' && q.type !== 'video') { q.type = 'image'; }
-        typeSel.value = q.type;
-        renderTypeFields();
-        setFormSuccess(okEl, `Uploaded ${file.name} — media attached to this question.`);
-        $('#qmErr').hidden = true;
-      } catch (e) { setFormError($('#qmErr'), e.message || 'Upload failed'); }
-      toast('Media attached', 'success');
-    });
-
-    const close = () => modal.remove();
-    modal.querySelector('[data-close]').addEventListener('click', close);
-    modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
-
-    $('#qmSave').addEventListener('click', async () => {
-      const err = $('#qmErr'); err.hidden = true;
-      q.text = $('#qmText').value.trim();
-      q.points = Math.max(1, Number($('#qmPoints').value) || 10);
-      q.timerSeconds = Math.max(0, Number($('#qmTimer').value) || 0);
-      q.points = Math.min(1000, q.points);
-      q.timerSeconds = Math.min(300, q.timerSeconds);
-      if (q.type === 'image' || q.type === 'video') {
-        q.mediaUrl = ($('#qmMedia')?.value || q.mediaUrl || '').trim();
-        q.correctText = ($('#qmCorrectText2')?.value || q.correctText || '').trim();
-      }
-      q.acceptedAnswers = q.type === 'text' ? q.acceptedAnswers : q.acceptedAnswers.filter(Boolean);
-      if (!q.text) return setFormError(err, 'Enter the question text.');
-      if ((q.type === 'single' || q.type === 'multiple') && q.options.some((o) => !o.text.trim())) return setFormError(err, 'Fill in every option or remove the empty ones.');
-      if ((q.type === 'single' || q.type === 'multiple' || q.type === 'truefalse') && !q.correctOptionIds.length) return setFormError(err, 'Mark which option is correct.');
-      if ((q.type === 'single' || q.type === 'multiple') && q.options.length < 2) return setFormError(err, 'Add at least two options.');
-      if (q.type === 'multiple' && q.correctOptionIds.length && q.options.length === 2 && q.correctOptionIds.length === 1) return setFormError(err, 'Multiple-select needs at least two correct options.');
-      if (q.type === 'text' && !q.correctText.trim()) return setFormError(err, 'Enter the correct answer.');
-      if ((q.type === 'image' || q.type === 'video') && !q.mediaUrl) return setFormError(err, 'Attach a photo/video or paste its URL.');
-      if (!(existing ? q.correctText : q.correctText) && q.type !== 'text' && q.type !== 'image' && q.type !== 'video') {
-        const correctOpts = q.options.filter((o) => q.correctOptionIds.includes(o.id));
-        q.correctText = correctOpts.map((o) => o.text).join(' / ');
-      }
-      const list = [...qz.questions];
-      if (editIndex != null) list[editIndex] = q; else list.push(q);
-      try {
-        const payload = { questions: list.map(stripQuestion) };
-        if (!quizDraft._quizId) { // should not happen
-          setFormError(err, 'Create the quiz first.');
-          return;
-        }
-        const btn = $('#qmSave');
-        quizDraft = await withBusy(btn, () => api.adminUpdateQuiz(quizDraft._quizId, payload));
-        toast(existing ? 'Question updated' : 'Question added', 'success');
-        close();
-        onDone?.();
-      } catch (e) { setFormError(err, e.message || 'Could not save question'); }
-    });
+    state.quizzes = null;
+    return d.quiz;
   }
-  void typePreviewIcon;
 
-  // ---------- SESSIONS & HISTORY ----------
-  async function renderSessions(body) {
-    await loadSessions();
-    if (disposed) return;
-    if (cur.sessionId) {
-      body.innerHTML = spinnerBox('Loading session…');
-      await loadDetail(cur.sessionId);
-      if (disposed) return;
-      renderSessionDetail(body);
+  function paintQuizEditor(el, quizId) {
+    if (quizId === 'new') {
+      if (!state.quizDraft || state.quizDraft.id !== null) {
+        state.quizDraft = {
+          id: null, key: 'new',
+          quiz: { title: '', description: '', defaultTimerSeconds: 30, countdownSeconds: 5, questions: [] }
+        };
+      }
+      renderQuizEditor(el, state.quizDraft);
       return;
     }
-    body.innerHTML = `
-      <section class="card">
-        <div class="card-head"><div><h2 class="h3">Quiz sessions</h2><p class="hint">${sessions.length} session${sessions.length === 1 ? '' : 's'} recorded</p></div><button class="btn btn-secondary btn-sm" id="ssReload" type="button">Refresh</button></div>
-        ${sessions.length ? `<div class="table-wrap"><table class="table">
-          <thead><tr><th>Quiz</th><th>Status</th><th>Participants</th><th>Winner</th><th>Started</th><th></th></tr></thead>
-          <tbody>${sessions.map((x) => `
-            <tr>
-              <td><strong>${esc(x.title || 'Quiz')}</strong>${x.isCurrent && x.status !== 'ended' ? ' <span class="pill pill-live">Live</span>' : ''}</td>
-              <td><span class="pill ${STATUS_PILL[x.status]?.[0] || 'pill-idle'}">${esc(STATUS_PILL[x.status]?.[1] || x.status)}</span></td>
-              <td>${fmtNum(x.participantCount || 0)}</td>
-              <td>${x.winner ? esc(fullName(x.winner)) + ` <span class="hint">· ${fmtNum(x.topScore || 0)} pts</span>` : '<span class="hint">—</span>'}</td>
-              <td class="hint">${fmtDate(x.startedAt || x.createdAt)}</td>
-              <td><button class="btn btn-ghost btn-sm" type="button" data-open-session="${esc(x.id)}">Open</button></td>
-            </tr>`).join('')}</tbody></table></div>`
-          : emptyBox('history', 'No sessions yet', 'Open a lobby from the live console to host your first quiz.')}
-      </section>`;
-    body.querySelector('#ssReload').addEventListener('click', () => renderSessions(body));
-    body.querySelectorAll('[data-open-session]').forEach((el) => el.addEventListener('click', () => { cur.sessionId = el.getAttribute('data-open-session'); render(); }));
+    if (!state.quizDraft || state.quizDraft.id !== quizId || state.quizDraft.key !== `quiz:${quizId}`) {
+      return needLoad(el, `quiz:${quizId}`, async () => {
+        const d = await adm.get(`/api/admin/quizzes/${encodeURIComponent(quizId)}`);
+        state.quizDraft = { id: quizId, key: `quiz:${quizId}`, quiz: d.quiz };
+      }, 'Loading quiz…');
+    }
+    renderQuizEditor(el, state.quizDraft);
   }
 
-  function renderSessionDetail(body) {
-    const s = adminSession;
-    if (!s) { body.innerHTML = emptyBox('warn', 'Session not found', '<a href="#/admin/sessions">Back to sessions</a>'); return; }
-    const answers = s.answers || {};
-    body.innerHTML = `
-      <div class="row" style="gap:10px; margin-bottom:12px; flex-wrap:wrap">
-        <button class="btn btn-ghost btn-sm" id="sdBack" type="button">← All sessions</button>
-        ${s.status !== 'ended' ? '<a class="btn btn-primary btn-sm" href="#/admin/console">Open live console</a>' : ''}
+  function qrowHtml(q, i, total) {
+    const timerText = q.timerSeconds ? `${q.timerSeconds}s` : 'quiz default';
+    const answerText = q.type === 'text'
+      ? (q.correctText || '')
+      : (q.options || []).filter((o) => (q.correctOptionIds || []).includes(o.id)).map((o) => o.text).join('; ');
+    return `<div class="qrow">
+      <span class="qrow-num">${i + 1}</span>
+      <div class="qrow-main">
+        <div class="qrow-text">${esc(q.text)}</div>
+        <div class="qrow-meta">
+          <span class="pill pill-idle">${esc(typeLabel(q.type))}</span>
+          <span class="pill pill-idle">${fmtNum(q.points ?? 10)} pts</span>
+          <span class="pill pill-idle">${esc(timerText)}</span>
+          <span class="muted small">Answer: ${esc(answerText || '—')}</span>
+        </div>
       </div>
+      <div class="qrow-actions">
+        <button class="icon-btn" data-q-up="${esc(q.id)}" type="button" title="Move up" ${i === 0 ? 'disabled' : ''}>${icons.up}</button>
+        <button class="icon-btn" data-q-down="${esc(q.id)}" type="button" title="Move down" ${i === total - 1 ? 'disabled' : ''}>${icons.down}</button>
+        <button class="icon-btn" data-q-edit="${esc(q.id)}" type="button" title="Edit question">${icons.edit}</button>
+        <button class="icon-btn" data-q-del="${esc(q.id)}" type="button" title="Delete question">${icons.trash}</button>
+      </div>
+    </div>`;
+  }
+
+  function renderQuizEditor(el, draft) {
+    const quiz = draft.quiz || {};
+    const qs = quiz.questions || [];
+    el.innerHTML = `
+    <div class="stack">
+      <div class="action-row"><a class="btn btn-ghost" href="#/admin/quizzes">${icons.list}<span>All quizzes</span></a></div>
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">${icons.edit} Quiz details</h3>${draft.id ? '<span class="pill pill-live">Saved</span>' : '<span class="pill pill-warn">Not saved yet</span>'}</div>
+        <form id="quizDetailsForm" class="form" novalidate>
+          <label class="field"><span>Title</span><input class="input" name="title" maxlength="120" required value="${esc(quiz.title || '')}" placeholder="e.g. General Knowledge Grand Quiz" /></label>
+          <label class="field"><span>Description</span><textarea class="input" name="description" rows="2" maxlength="500" placeholder="Shown to participants in the lobby">${esc(quiz.description || '')}</textarea></label>
+          <div class="grid grid-2">
+            <label class="field"><span>Default timer per question (seconds)</span><input class="input" name="defaultTimerSeconds" type="number" min="5" max="300" value="${esc(quiz.defaultTimerSeconds ?? 30)}" /></label>
+            <label class="field"><span>Pre-quiz countdown (seconds)</span><input class="input" name="countdownSeconds" type="number" min="0" max="120" value="${esc(quiz.countdownSeconds ?? 5)}" /></label>
+          </div>
+          <div class="form-error" role="alert"></div>
+          <div class="action-row"><button class="btn btn-primary" type="submit">${icons.check}<span>${draft.id ? 'Save details' : 'Create quiz'}</span></button></div>
+        </form>
+        <div class="hint">Each question can override the default timer (5–300 seconds).</div>
+      </section>
       <section class="card">
         <div class="card-head">
-          <div><h2 class="h3">${esc(s.title)}</h2><p class="hint">${fmtNum(s.participants?.length || 0)} participants · ${fmtNum(s.questions?.length || 0)} questions${s.startedAt ? ' · started ' + fmtDateTime(s.startedAt) : ''}${s.endedAt ? ' · ended ' + fmtDateTime(s.endedAt) : ''}</p></div>
-          <span class="pill ${STATUS_PILL[s.status]?.[0] || 'pill-idle'}">${esc(STATUS_PILL[s.status]?.[1] || s.status)}</span>
+          <h3 class="card-title">${icons.list} Questions <span class="pill pill-idle">${fmtNum(qs.length)}</span></h3>
+          <button class="btn btn-primary btn-sm" id="addQuestionBtn" type="button" ${draft.id ? '' : 'disabled'}>${icons.plus}<span>Add question</span></button>
         </div>
-        <h3 class="h4" style="margin:6px 0">Final standings</h3>
-        <div class="table-wrap"><table class="table">
-          <thead><tr><th>Rank</th><th>Participant</th><th>Tehsil</th><th>Score</th><th>Correct</th></tr></thead>
-          <tbody>${(s.leaderboard || []).map((r) => `<tr><td><strong>${r.rank}</strong></td><td>${esc(fullName(r))}</td><td>${esc(r.tehsil || '—')}</td><td><strong>${fmtNum(r.score || 0)}</strong></td><td>${fmtNum(r.correctCount || 0)} / ${fmtNum(s.questions?.length || 0)}</td></tr>`).join('') || '<tr><td colspan="5" class="hint">No participants</td></tr>'}</tbody>
-        </table></div>
+        ${draft.id ? '' : '<div class="hint">Save the quiz details first, then add questions.</div>'}
+        ${qs.length ? `<div class="qlist">${qs.map((q, i) => qrowHtml(q, i, qs.length)).join('')}</div>` : '<div class="muted small mt-16">No questions yet.</div>'}
       </section>
-      ${(s.questions || []).map((x, qi) => {
-        const rows = answers[x.id] || [];
-        const correct = (x.correctOptionIds || []).length || x.correctText;
-        return `
-        <section class="card" style="margin-top:14px">
-          <div class="card-head">
-            <div><h3 class="h4">Q${qi + 1}. ${esc(x.text)}</h3><p class="hint">${esc(typeLabel(x.type))} · ${fmtNum(x.points || 0)} pts${correct ? ' · ' + (x.correctText ? 'answer: ' + esc(x.correctText) : 'answer marked') : ''}</p></div>
+    </div>`;
+
+    const form = el.querySelector('#quizDetailsForm');
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const payload = {
+        title: form.title.value.trim(),
+        description: form.description.value.trim(),
+        defaultTimerSeconds: Number(form.defaultTimerSeconds.value),
+        countdownSeconds: Number(form.countdownSeconds.value)
+      };
+      if (payload.title.length < 3) { setFormError(form, 'Quiz title must be at least 3 characters.'); return; }
+      const btn = form.querySelector('button[type=submit]');
+      withBusy(btn, async () => {
+        try {
+          if (draft.id) {
+            const d = await adm.put(`/api/admin/quizzes/${encodeURIComponent(draft.id)}`, payload);
+            state.quizDraft = { id: draft.id, key: draft.key, quiz: d.quiz };
+            state.quizzes = null;
+            toast('Quiz details saved.', 'success');
+            paintView();
+          } else {
+            const d = await adm.post('/api/admin/quizzes', payload);
+            state.quizDraft = { id: d.quiz.id, key: `quiz:${d.quiz.id}`, quiz: d.quiz };
+            state.quizzes = null;
+            toast('Quiz created. Now add your questions.', 'success');
+            go(`#/admin/quizzes/${encodeURIComponent(d.quiz.id)}`);
+          }
+        } catch (err) { setFormError(form, err?.message || 'Could not save the quiz.'); }
+      });
+    });
+
+    const addBtn = el.querySelector('#addQuestionBtn');
+    if (addBtn) addBtn.addEventListener('click', () => {
+      if (!draft.id) return;
+      openQuestionModal(draft.id, null, async () => { await reloadQuiz(draft.id); paintView(); });
+    });
+
+    const findQ = (id) => (state.quizDraft?.quiz?.questions || []).find((q) => q.id === id);
+    el.querySelectorAll('[data-q-edit]').forEach((b) => b.addEventListener('click', () => {
+      const q = findQ(b.dataset.qEdit);
+      if (q) openQuestionModal(draft.id, q, async () => { await reloadQuiz(draft.id); paintView(); });
+    }));
+    el.querySelectorAll('[data-q-del]').forEach((b) => b.addEventListener('click', async () => {
+      const q = findQ(b.dataset.qDel);
+      if (!q) return;
+      const ok = await confirmDialog({
+        title: 'Delete this question?',
+        message: `“${q.text.slice(0, 80)}${q.text.length > 80 ? '…' : ''}” will be removed from the quiz.`,
+        confirmLabel: 'Delete question', danger: true
+      });
+      if (!ok) return;
+      await withBusy(b, async () => {
+        try {
+          await adm.del(`/api/admin/quizzes/${encodeURIComponent(draft.id)}/questions/${encodeURIComponent(q.id)}`);
+          await reloadQuiz(draft.id);
+          toast('Question deleted.', 'success');
+          paintView();
+        } catch (err) { toast(err?.message || 'Could not delete the question.', 'danger'); }
+      });
+    }));
+    el.querySelectorAll('[data-q-up], [data-q-down]').forEach((b) => b.addEventListener('click', async () => {
+      const qid = b.dataset.qUp || b.dataset.qDown;
+      const dir = b.dataset.qUp ? -1 : 1;
+      const qsNow = state.quizDraft?.quiz?.questions || [];
+      const idx = qsNow.findIndex((q) => q.id === qid);
+      const j = idx + dir;
+      if (idx < 0 || j < 0 || j >= qsNow.length) return;
+      const order = qsNow.map((q) => q.id);
+      [order[idx], order[j]] = [order[j], order[idx]];
+      await withBusy(b, async () => {
+        try {
+          await adm.post(`/api/admin/quizzes/${encodeURIComponent(draft.id)}/questions/reorder`, { order });
+          await reloadQuiz(draft.id);
+          paintView();
+        } catch (err) { toast(err?.message || 'Could not reorder questions.', 'danger'); }
+      });
+    }));
+  }
+
+  function openQuestionModal(quizId, existing, onDone) {
+    const isEdit = Boolean(existing);
+    const d = {
+      type: existing?.type || 'single',
+      text: existing?.text || '',
+      options: (existing?.options || []).map((o) => ({ id: o.id, text: o.text })),
+      correctOptionIds: existing?.correctOptionIds ? [...existing.correctOptionIds] : [],
+      correctText: existing?.correctText || '',
+      acceptedAnswers: (existing?.acceptedAnswers || []).join('\n'),
+      mediaUrl: existing?.mediaUrl || '',
+      points: existing?.points ?? 10,
+      timerSeconds: existing?.timerSeconds ?? ''
+    };
+    if (d.type !== 'text' && d.options.length < 2) {
+      d.options = [{ id: rid('o'), text: '' }, { id: rid('o'), text: '' }];
+    }
+    if (d.type === 'truefalse') {
+      if (d.options.length !== 2) d.options = [{ id: rid('o'), text: 'True' }, { id: rid('o'), text: 'False' }];
+      d.options[0].text = 'True';
+      d.options[1].text = 'False';
+    }
+
+    const dlg = openModal(`
+      <div class="modal-head"><h3 class="modal-title">${isEdit ? 'Edit question' : 'Add question'}</h3>
+        <button class="icon-btn" data-close type="button" aria-label="Close">${icons.x}</button></div>
+      <form id="qForm" novalidate>
+        <div class="modal-body" id="qFormBody"></div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-close type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">${icons.check}<span>${isEdit ? 'Save question' : 'Add question'}</span></button>
+        </div>
+      </form>`, { wide: true });
+
+    const body = dlg.root.querySelector('#qFormBody');
+
+    function collect() {
+      const t = body.querySelector('[name=qtext]'); if (t) d.text = t.value;
+      const p = body.querySelector('[name=points]'); if (p) d.points = p.value;
+      const ti = body.querySelector('[name=timer]'); if (ti) d.timerSeconds = ti.value;
+      if (d.type === 'text') {
+        const c = body.querySelector('[name=correctText]'); if (c) d.correctText = c.value;
+        const a = body.querySelector('[name=acceptedAnswers]'); if (a) d.acceptedAnswers = a.value;
+      } else {
+        if (d.type !== 'truefalse') {
+          const texts = [...body.querySelectorAll('[data-opt-text]')].map((inp) => inp.value);
+          d.options = d.options.map((o, i) => ({ id: o.id, text: i < texts.length ? texts[i] : o.text }));
+        }
+        d.correctOptionIds = [...body.querySelectorAll('[data-correct]:checked')].map((el) => el.value);
+      }
+      const m = body.querySelector('[name=mediaUrl]'); if (m) d.mediaUrl = m.value.trim();
+    }
+
+    function paintBody() {
+      const isChoice = d.type !== 'text';
+      const tf = d.type === 'truefalse';
+      const mediaType = d.type === 'image' ? 'image' : d.type === 'video' ? 'video' : null;
+      const typeOptions = ['single', 'multiple', 'truefalse', 'image', 'video', 'text']
+        .map((t) => `<option value="${t}"${t === d.type ? ' selected' : ''}>${esc(typeLabel(t))}</option>`).join('');
+      const optRows = isChoice && !tf ? d.options.map((o, i) => `
+        <div class="opt-row">
+          <input class="input grow" data-opt-text value="${esc(o.text)}" placeholder="Option ${i + 1}" maxlength="200" />
+          <label class="opt-row-key"><input type="${d.type === 'multiple' ? 'checkbox' : 'radio'}" name="correct" data-correct value="${esc(o.id)}" ${d.correctOptionIds.includes(o.id) ? 'checked' : ''} /><span>Correct</span></label>
+          <button class="icon-btn" type="button" data-opt-remove="${i}" title="Remove option" ${d.options.length <= 2 ? 'disabled' : ''}>${icons.trash}</button>
+        </div>`).join('') : '';
+      const tfHtml = tf ? `
+        <div class="field"><span>Correct answer</span>
+          <div class="opt-row">
+            <label class="opt-row-key"><input type="radio" name="correct" data-correct value="${esc(d.options[0].id)}" ${d.correctOptionIds.includes(d.options[0].id) ? 'checked' : ''} /><span>True is correct</span></label>
+            <label class="opt-row-key"><input type="radio" name="correct" data-correct value="${esc(d.options[1].id)}" ${d.correctOptionIds.includes(d.options[1].id) ? 'checked' : ''} /><span>False is correct</span></label>
           </div>
-          ${rows.length ? `<div class="table-wrap"><table class="table">
-            <thead><tr><th>Participant</th><th>Response</th><th>Correct</th><th>Speed</th><th>Points</th></tr></thead>
-            <tbody>${rows.map((a) => `<tr>
-              <td>${esc(fullName(a.participant || { name: a.name || 'Unknown', surname: a.surname || '' }))}</td>
-              <td>${esc(a.textAnswer || (a.selectedOptionTexts || []).join(', ') || (a.unanswered ? 'No answer' : '—'))}</td>
-              <td>${a.correct ? '<span class="pill pill-success">Correct</span>' : (a.unanswered ? '<span class="pill pill-idle">Skipped</span>' : '<span class="pill pill-danger">Wrong</span>')}</td>
-              <td>${a.unanswered || a.elapsedMs == null ? '—' : fmtResponseMs(a.elapsedMs)}</td>
-              <td>${fmtNum(a.points || 0)}</td>
-            </tr>`).join('')}</tbody>
-          </table></div>` : '<p class="hint">No answers recorded for this question.</p>'}
-        </section>`;
-      }).join('')}`;
-    body.querySelector('#sdBack').addEventListener('click', () => { cur.sessionId = null; adminSession = null; render(); });
+        </div>` : '';
+      const textHtml = d.type === 'text' ? `
+        <label class="field"><span>Correct answer</span><input class="input" name="correctText" maxlength="200" value="${esc(d.correctText)}" placeholder="Exact expected answer" /></label>
+        <label class="field"><span>Alternative accepted answers <span class="faint">(one per line, optional)</span></span><textarea class="input" name="acceptedAnswers" rows="2" placeholder="Also accept these spellings">${esc(d.acceptedAnswers)}</textarea></label>` : '';
+      const mediaHtml = mediaType ? `
+        <div class="field"><span>${mediaType === 'image' ? 'Question image' : 'Question video'} <span class="faint">(URL or upload)</span></span>
+          <div class="row">
+            <input class="input grow" name="mediaUrl" type="url" value="${esc(d.mediaUrl)}" placeholder="https://…" />
+            <label class="btn btn-ghost"><span>${icons.upload} Upload</span><input type="file" name="mediaFile" accept="${mediaType}/*" hidden /></label>
+          </div>
+          ${d.mediaUrl ? `<div class="file-note mono small">${esc(d.mediaUrl)}</div>` : '<div class="hint">Upload a file from your device or paste a direct https link.</div>'}
+        </div>` : '';
+      body.innerHTML = `
+        <div class="form">
+          <label class="field"><span>Question type</span><select class="input" name="qtype">${typeOptions}</select></label>
+          <label class="field"><span>Question</span><textarea class="input" name="qtext" rows="2" maxlength="600" placeholder="Type the question participants will see…">${esc(d.text)}</textarea></label>
+          ${tfHtml}
+          ${isChoice && !tf ? `<div class="field"><span>Options <span class="faint">(2–8, tick the correct one${d.type === 'multiple' ? 's' : ''})</span></span>
+            <div class="opt-rows" id="optRows">${optRows}</div>
+            <button class="btn btn-ghost btn-sm" type="button" id="addOptBtn" ${d.options.length >= 8 ? 'disabled' : ''}>${icons.plus}<span>Add option</span></button></div>` : ''}
+          ${textHtml}
+          ${mediaHtml}
+          <div class="grid grid-2">
+            <label class="field"><span>Points</span><input class="input" name="points" type="number" min="1" max="100000" value="${esc(d.points)}" /></label>
+            <label class="field"><span>Timer override <span class="faint">(seconds, optional)</span></span><input class="input" name="timer" type="number" min="5" max="300" value="${esc(d.timerSeconds)}" placeholder="Use quiz default" /></label>
+          </div>
+          <div class="form-error" role="alert"></div>
+        </div>`;
+      bindBody();
+    }
+
+    function bindBody() {
+      const typeSel = body.querySelector('[name=qtype]');
+      if (typeSel) typeSel.addEventListener('change', () => {
+        collect();
+        d.type = typeSel.value;
+        if (d.type === 'truefalse') {
+          if (d.options.length !== 2) d.options = [{ id: rid('o'), text: 'True' }, { id: rid('o'), text: 'False' }];
+          d.options[0].text = 'True';
+          d.options[1].text = 'False';
+          d.correctOptionIds = d.correctOptionIds.filter((id) => d.options.some((o) => o.id === id));
+        } else if (d.type !== 'text') {
+          if (d.options.length < 2) d.options = [{ id: rid('o'), text: '' }, { id: rid('o'), text: '' }];
+          d.correctOptionIds = d.correctOptionIds.filter((id) => d.options.some((o) => o.id === id));
+        }
+        paintBody();
+      });
+      const addBtn = body.querySelector('#addOptBtn');
+      if (addBtn) addBtn.addEventListener('click', () => {
+        collect();
+        if (d.options.length < 8) d.options.push({ id: rid('o'), text: '' });
+        paintBody();
+      });
+      body.querySelectorAll('[data-opt-remove]').forEach((b) => b.addEventListener('click', () => {
+        collect();
+        if (d.options.length <= 2) return;
+        const removed = d.options.splice(Number(b.dataset.optRemove), 1)[0];
+        d.correctOptionIds = d.correctOptionIds.filter((id) => id !== removed.id);
+        paintBody();
+      }));
+      const fileInput = body.querySelector('[name=mediaFile]');
+      if (fileInput) fileInput.addEventListener('change', async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        collect();
+        setFormError(body, '');
+        try {
+          const res = await adm.upload(file);
+          d.mediaUrl = res.url;
+          paintBody();
+          toast('File uploaded.', 'success');
+        } catch (err) {
+          fileInput.value = '';
+          setFormError(body, err?.message || 'Upload failed.');
+        }
+      });
+    }
+
+    const form = dlg.root.querySelector('#qForm');
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      collect();
+      const payload = {
+        type: d.type,
+        text: (d.text || '').trim(),
+        points: Number(d.points) || 10,
+        timerSeconds: d.timerSeconds === '' || d.timerSeconds === null || d.timerSeconds === undefined ? null : Number(d.timerSeconds)
+      };
+      if (d.type === 'text') {
+        payload.correctText = (d.correctText || '').trim();
+        payload.acceptedAnswers = (d.acceptedAnswers || '').split('\n').map((s) => s.trim()).filter(Boolean);
+      } else {
+        payload.options = d.options.map((o) => ({ id: o.id, text: (o.text || '').trim() }));
+        payload.correctOptionIds = d.correctOptionIds;
+        if (d.type === 'image' || d.type === 'video') payload.mediaUrl = d.mediaUrl || '';
+      }
+      if (!payload.text) { setFormError(body, 'Question text is required.'); return; }
+      if (d.type === 'text') {
+        if (!payload.correctText) { setFormError(body, 'Correct answer text is required.'); return; }
+      } else {
+        if (payload.options.some((o) => !o.text)) { setFormError(body, 'Every option needs text.'); return; }
+        if (!payload.correctOptionIds.length) { setFormError(body, 'Select the correct answer.'); return; }
+        if ((d.type === 'image' || d.type === 'video') && !d.mediaUrl) {
+          setFormError(body, d.type === 'image' ? 'Add an image URL or upload an image.' : 'Add a video URL or upload a video.');
+          return;
+        }
+      }
+      const submitBtn = form.querySelector('button[type=submit]');
+      withBusy(submitBtn, async () => {
+        try {
+          if (isEdit) {
+            await adm.put(`/api/admin/quizzes/${encodeURIComponent(quizId)}/questions/${encodeURIComponent(existing.id)}`, payload);
+          } else {
+            await adm.post(`/api/admin/quizzes/${encodeURIComponent(quizId)}/questions`, payload);
+          }
+          dlg.close();
+          toast(isEdit ? 'Question updated.' : 'Question added.', 'success');
+          await onDone();
+        } catch (err) { setFormError(body, err?.message || 'Could not save the question.'); }
+      });
+    });
+
+    paintBody();
+    return dlg;
+  }
+
+  // ---------- SESSIONS ----------
+  function paintSessions(el) {
+    if (!state.sessions) {
+      return needLoad(el, 'sessions', async () => {
+        const d = await adm.get('/api/admin/sessions');
+        state.sessions = d.sessions || [];
+      }, 'Loading sessions…');
+    }
+    const list = state.sessions || [];
+    el.innerHTML = `
+    <div class="stack">
+      <div class="action-row"><button class="btn btn-ghost" data-refresh type="button">${icons.clock}<span>Refresh</span></button></div>
+      ${list.length ? `<div class="card">
+        ${tableHtml(['Quiz', 'Status', 'Players', 'Questions', 'Winner', 'Started', ''], list.map((s) => [
+          `<a class="bold" href="#/admin/sessions/${encodeURIComponent(s.id)}">${esc(s.title)}</a>${s.isCurrent ? ' <span class="pill pill-live">current</span>' : ''}`,
+          `<span class="pill ${STATUS_PILL[s.status] || 'pill-idle'}">${esc(STATUS_LABEL[s.status] || s.status)}</span>`,
+          fmtNum(s.participantCount),
+          s.status === 'question' ? `${fmtNum((s.currentQuestionIndex || 0) + 1)} / ${fmtNum(s.questionCount)}` : fmtNum(s.questionCount),
+          s.winner ? `${esc(s.winner)} <span class="muted small">${fmtNum(s.topScore)} pts</span>` : '<span class="muted">—</span>',
+          `<span class="small muted">${esc(s.startedAt ? fmtDateTime(s.startedAt) : fmtDateTime(s.createdAt))}</span>`,
+          `<a class="btn btn-ghost btn-sm" href="#/admin/leaderboard/${encodeURIComponent(s.id)}">${icons.trophy}<span>Leaderboard</span></a>`
+        ]))}
+      </div>` : `<div class="card">${emptyBox(icons.history, 'No sessions yet', 'Host a quiz from the live console to start recording sessions and reports here.')}</div>`}
+    </div>`;
+    el.querySelector('[data-refresh]')?.addEventListener('click', () => { state.sessions = null; paintView(); });
+  }
+
+  function paintSessionDetail(el, id) {
+    if (!state.sessionView || state.sessionView.id !== id) {
+      return needLoad(el, `session:${id}`, async () => {
+        const d = await adm.get(`/api/admin/sessions/${encodeURIComponent(id)}`);
+        let quiz = null;
+        if (d.session && d.session.quizId) {
+          try {
+            const qz = await adm.get(`/api/admin/quizzes/${encodeURIComponent(d.session.quizId)}`);
+            quiz = qz.quiz;
+          } catch { quiz = null; }
+        }
+        state.sessionView = { id, session: d.session, answers: d.answers || {}, quiz };
+      }, 'Loading session report…');
+    }
+    const sv = state.sessionView;
+    const s = sv.session;
+    if (!s) { el.innerHTML = `<div class="card">${emptyBox(icons.history, 'Session not found', 'This session may have been removed.')}</div>`; return; }
+    const board = s.leaderboard || [];
+    const qById = {};
+    for (const q of (sv.quiz?.questions || [])) qById[q.id] = q;
+    el.innerHTML = `
+    <div class="stack">
+      <div class="action-row">
+        <a class="btn btn-ghost" href="#/admin/sessions">${icons.history}<span>All sessions</span></a>
+        <a class="btn btn-ghost" href="#/admin/leaderboard/${encodeURIComponent(s.id)}">${icons.trophy}<span>Leaderboard view</span></a>
+        ${s.status !== 'ended' ? `<a class="btn btn-primary" href="#/admin/console">${icons.live}<span>Open live console</span></a>` : ''}
+      </div>
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">${esc(s.title)}</h3><span class="pill ${STATUS_PILL[s.status] || 'pill-idle'}">${esc(STATUS_LABEL[s.status] || s.status)}</span></div>
+        <p class="muted small">${esc(s.description || '')}</p>
+        <div class="grid grid-4 mt-16">
+          <div class="stat"><div class="stat-label">Participants</div><div class="stat-value">${fmtNum(s.participantCount)}</div></div>
+          <div class="stat"><div class="stat-label">Questions</div><div class="stat-value">${fmtNum(s.totalQuestions)}</div></div>
+          <div class="stat"><div class="stat-label">Started</div><div class="stat-value small">${s.startedAt ? esc(fmtDateTime(s.startedAt)) : '—'}</div></div>
+          <div class="stat"><div class="stat-label">Ended</div><div class="stat-value small">${s.endedAt ? esc(fmtDateTime(s.endedAt)) : '—'}</div></div>
+        </div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">${icons.trophy} Standings</h3></div>
+        ${board.length ? tableHtml(['#', 'Participant', 'Tehsil', 'Score', 'Correct', 'Answered'], board.map((r) => [
+          `<span class="rank-badge">${r.rank}</span>`,
+          `<strong>${esc(r.name)} ${esc(r.surname)}</strong>`,
+          esc(r.tehsil || '—'),
+          fmtNum(r.score),
+          fmtNum(r.correctCount || 0),
+          fmtNum(r.answeredCount || 0)
+        ])) : '<div class="muted small">No participants in this session.</div>'}
+      </section>
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">${icons.list} Question-by-question audit</h3></div>
+        ${(s.questions || []).map((pq, i) => {
+          const full = qById[pq.id] || {};
+          const rows = (sv.answers || {})[pq.id] || [];
+          const optMap = {};
+          for (const o of (full.options || [])) optMap[o.id] = o.text;
+          const correctLabel = pq.type === 'text'
+            ? (full.correctText || '')
+            : (full.options || []).filter((o) => (full.correctOptionIds || []).includes(o.id)).map((o) => o.text).join('; ');
+          const rowsHtml = rows.length ? tableHtml(['Participant', 'Response', 'Result', 'Points', 'Time'], rows.map((a) => {
+            const resp = a.unanswered
+              ? '<span class="muted">No answer</span>'
+              : pq.type === 'text'
+                ? esc(a.textAnswer || '—')
+                : esc((a.selectedOptionIds || []).map((oid) => optMap[oid] || oid).join(', ') || '—');
+            const result = a.unanswered ? '<span class="pill pill-idle">Skipped</span>'
+              : a.correct ? '<span class="pill pill-success">Correct</span>' : '<span class="pill pill-warn">Wrong</span>';
+            const time = (a.unanswered || a.elapsedMs === null || a.elapsedMs === undefined) ? '—' : fmtResponseMs(a.elapsedMs);
+            return [`<strong>${esc(a.name)} ${esc(a.surname)}</strong>`, resp, result, fmtNum(a.points || 0), time];
+          })) : '<div class="muted small">No answers recorded for this question.</div>';
+          return `<details class="audit-q"${i === 0 ? ' open' : ''}>
+            <summary><strong>Q${i + 1}.</strong> ${esc(pq.text)} <span class="pill pill-idle">${esc(typeLabel(pq.type))}</span>
+              <span class="muted small">${fmtNum(pq.points)} pts${correctLabel ? ` · answer: ${esc(correctLabel)}` : ''}</span></summary>
+            ${rowsHtml}
+          </details>`;
+        }).join('') || '<div class="muted small">No questions.</div>'}
+      </section>
+    </div>`;
   }
 
   // ---------- LEADERBOARD ----------
-  async function renderLeaderboard(body) {
-    await loadSessions();
-    if (disposed) return;
-    const ended = sessions.filter((x) => x.status === 'ended');
-    const selId = cur.sessionId || (live?.activeSession?.status === 'ended' ? live.activeSession.id : ended[0]?.id || '');
-    let board = null;
-    if (selId) {
-      body.innerHTML = spinnerBox('Loading leaderboard…');
-      try { adminSession = await api.adminSession(selId); board = adminSession.leaderboard || []; } catch (e) { toast(e.message, 'danger'); }
-      if (disposed) return;
+  function paintLeaderboard(el, r) {
+    if (!state.sessions) {
+      return needLoad(el, 'sessions', async () => {
+        const d = await adm.get('/api/admin/sessions');
+        state.sessions = d.sessions || [];
+      }, 'Loading sessions…');
     }
-    const opts = sessions.map((x) => `<option value="${esc(x.id)}" ${x.id === selId ? 'selected' : ''}>${esc(x.title || 'Quiz')} · ${STATUS_PILL[x.status]?.[1] || x.status} · ${fmtDate(x.startedAt || x.createdAt)}</option>`).join('');
-    const top3 = (board || []).slice(0, 3);
-    body.innerHTML = `
+    const sessions = state.sessions || [];
+    const liveS = state.live?.activeSession || null;
+    let id = r.sub;
+    if (!id) {
+      const preferred = sessions.find((s) => s.status === 'ended') || sessions[0] || (liveS ? { id: liveS.id } : null);
+      id = preferred ? preferred.id : null;
+    }
+    if (!id) {
+      el.innerHTML = `<div class="card">${emptyBox(icons.trophy, 'No leaderboard yet', 'Once a quiz session has run, the live standings appear here ready to display.')}</div>`;
+      return;
+    }
+    const live = liveS && liveS.id === id ? liveS : null;
+    if (!live && (!state.sessionView || state.sessionView.id !== id)) {
+      return needLoad(el, `session:${id}`, async () => {
+        const d = await adm.get(`/api/admin/sessions/${encodeURIComponent(id)}`);
+        state.sessionView = { id, session: d.session, answers: d.answers || {}, quiz: null };
+      }, 'Loading leaderboard…');
+    }
+    const s = live || state.sessionView.session;
+    if (!s) { el.innerHTML = `<div class="card">${emptyBox(icons.trophy, 'Session not found', 'Pick another session below.')}</div>`; return; }
+    const board = s.leaderboard || [];
+    const winnersCount = Math.max(1, Math.min(10, Number(state.config?.winnersCount) || 5));
+    const select = sessions.length ? `<select class="input" id="lbSelect">${sessions.map((x) => `<option value="${esc(x.id)}"${x.id === id ? ' selected' : ''}>${esc(x.title)} · ${esc(STATUS_LABEL[x.status] || x.status)}${x.startedAt ? ` · ${esc(fmtDate(x.startedAt))}` : ''}</option>`).join('')}</select>` : '';
+    const top = board.slice(0, 3);
+    el.innerHTML = `
+    <div class="stack">
       <section class="card">
-        <div class="card-head">
-          <div><h2 class="h3">Leaderboard</h2><p class="hint">${board ? fmtNum(board.length) + ' ranked participants' : 'Select a session'}</p></div>
-          ${sessions.length ? `<select class="input" id="lbSel" style="max-width:320px">${opts}</select>` : ''}
+        <div class="card-head"><h3 class="card-title">${icons.trophy} ${esc(s.title)}</h3><span class="pill ${STATUS_PILL[s.status] || 'pill-idle'}">${esc(STATUS_LABEL[s.status] || s.status)}</span></div>
+        <div class="row"><span class="muted small">Session</span>${select || '<span class="muted small">—</span>'}</div>
+        <div class="grid grid-3 mt-16">
+          <div class="stat"><div class="stat-label">Participants</div><div class="stat-value">${fmtNum(s.participantCount)}</div></div>
+          <div class="stat"><div class="stat-label">Questions</div><div class="stat-value">${fmtNum(s.totalQuestions)}${s.status === 'question' ? ` <span class="muted small">Q${(s.currentQuestionIndex || 0) + 1}</span>` : ''}</div></div>
+          <div class="stat"><div class="stat-label">Top score</div><div class="stat-value">${board[0] ? fmtNum(board[0].score) : '—'}</div></div>
         </div>
-        ${!sessions.length ? emptyBox('trophy', 'No sessions yet', 'Leaderboards appear after you host a quiz.') : !board || !board.length ? emptyBox('trophy', 'No scores in this session', 'This session ended before anyone scored.') : `
-          ${top3.length ? `<div class="podium">${top3.map((r, i) => `
-            <div class="podium-spot podium-${i + 1}">
-              <span class="podium-medal">${['🥇', '🥈', '🥉'][i] || r.rank}</span>
-              <div class="podium-name">${esc(fullName(r))}</div>
-              <div class="podium-meta hint">${esc(r.tehsil || '—')} · ${fmtNum(r.correctCount || 0)} correct</div>
-              <div class="podium-score">${fmtNum(r.score || 0)} <span>pts</span></div>
-            </div>`).join('')}</div>` : ''}
-          <div class="adb-board" style="margin-top:14px">${board.map((r) => `
-            <div class="lb-row ${r.rank <= 3 ? 'lb-top' : ''}">
-              <span class="lb-rank rank-${r.rank}">${r.rank}</span>
-              <div class="lb-who"><strong>${esc(fullName(r))}</strong><span class="hint">${esc(r.tehsil || '—')} · ${fmtNum(r.answeredCount || 0)} answered</span></div>
-              <span class="lb-score">${fmtNum(r.score || 0)}</span>
-            </div>`).join('')}</div>`}
-      </section>`;
-    const sel = body.querySelector('#lbSel');
-    if (sel) sel.addEventListener('change', () => { cur.sessionId = sel.value; render(); });
+      </section>
+      ${top.length ? `<section class="card elevated">
+        <div class="card-head"><h3 class="card-title">${icons.trophy} Podium</h3><span class="pill pill-violet">Top ${fmtNum(Math.min(winnersCount, top.length))} winners</span></div>
+        <div class="podium">${top.map((row, i) => `<div class="podium-item">
+          <div class="podium-rank">#${row.rank || i + 1}</div>
+          <div class="podium-name">${esc(row.name)} ${esc(row.surname)}</div>
+          <div class="muted small">${esc(row.tehsil || '')}</div>
+          <div class="podium-score">${fmtNum(row.score)} pts</div>
+        </div>`).join('')}</div>
+      </section>` : ''}
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">${icons.list} Full standings</h3>${board.length ? `<span class="pill pill-idle">${fmtNum(board.length)} players</span>` : ''}</div>
+        ${board.length ? board.map((row) => `<div class="lb-row${(row.rank || 0) <= winnersCount ? ' lb-winner' : ''}">
+          <span class="rank-badge">${row.rank}</span>
+          <div class="lb-who"><strong>${esc(row.name)} ${esc(row.surname)}</strong><span class="muted small">${esc(row.tehsil || '—')} · ${fmtNum(row.correctCount || 0)} correct / ${fmtNum(row.answeredCount || 0)} answered</span></div>
+          <span class="lb-score">${fmtNum(row.score)}<small> pts</small></span>
+        </div>`).join('') : '<div class="muted small">No participants joined this session.</div>'}
+      </section>
+    </div>`;
+    const sel = el.querySelector('#lbSelect');
+    if (sel) sel.addEventListener('change', () => go(`#/admin/leaderboard/${encodeURIComponent(sel.value)}`));
   }
 
   // ---------- PARTICIPANTS ----------
-  async function renderParticipants(body) {
-    await loadUsers();
-    if (disposed) return;
-    const selId = cur.sessionId && users.some((u) => u.id === cur.sessionId) ? cur.sessionId : null;
-    if (selId && !attemptsCache?.[selId]) {
-      body.innerHTML = spinnerBox('Loading participant…');
-      try {
-        const d = await api.adminUser(selId);
-        attemptsCache = { [selId]: d };
-      } catch (e) { toast(e.message, 'danger'); cur.sessionId = null; return render(); }
-      if (disposed) return;
+  function paintParticipants(el) {
+    if (!state.users) {
+      return needLoad(el, 'users', async () => {
+        const d = await adm.get('/api/admin/users');
+        state.users = { list: d.users || [], total: d.total ?? (d.users || []).length };
+      }, 'Loading participants…');
     }
-    if (selId) {
-      const d = attemptsCache[selId];
-      const u = d.user;
-      const attempts = d.attempts || [];
-      body.innerHTML = `
-        <div class="row" style="gap:10px; margin-bottom:12px"><button class="btn btn-ghost btn-sm" id="puBack" type="button">← All participants</button></div>
-        <section class="card">
-          <div class="card-head">
-            <div class="row" style="gap:12px">
-              <div class="avatar">${esc(initials(u.name, u.surname))}</div>
-              <div><h2 class="h3">${esc(fullName(u))}</h2><p class="hint">${esc(u.mobileMasked || u.mobile || '')} · ${esc(u.tehsil || '—')} · joined ${fmtDate(u.createdAt)}</p></div>
-            </div>
-            <div class="stat-row">
-              <div class="stat"><strong>${fmtNum(u.quizzesPlayed || attempts.length)}</strong><span>Quizzes</span></div>
-              <div class="stat"><strong>${fmtNum(u.totalScore || 0)}</strong><span>Total score</span></div>
-              <div class="stat"><strong>${fmtNum(u.wins || 0)}</strong><span>Wins</span></div>
-            </div>
-          </div>
-        </section>
-        <section class="card" style="margin-top:14px">
-          <div class="card-head"><div><h3 class="h4">Quiz history</h3></div></div>
-          ${attempts.length ? attempts.map((a) => `
-            <div class="hist-row">
-              <div><strong>${esc(a.title || 'Quiz')}</strong><span class="hint">${fmtDateTime(a.endedAt || a.startedAt || a.createdAt)}</span></div>
-              <div class="hist-meta"><span class="pill pill-violet">Rank ${fmtNum(a.rank || '—')}</span><span class="pill pill-success">${fmtNum(a.score || 0)} pts</span><span class="pill pill-idle">${fmtNum(a.correctCount || 0)}/${fmtNum(a.totalQuestions || 0)} correct</span></div>
-            </div>`).join('') : '<p class="hint">No quiz attempts yet.</p>'}
-        </section>`;
-      body.querySelector('#puBack').addEventListener('click', () => { cur.sessionId = null; attemptsCache = null; render(); });
-      return;
-    }
-    body.innerHTML = `
+    const all = state.users.list || [];
+    el.innerHTML = `
+    <div class="stack">
       <section class="card">
-        <div class="card-head"><div><h2 class="h3">Participants</h2><p class="hint">${fmtNum(users.length)} registered${users.length ? ' · newest first' : ''}</p></div><button class="btn btn-secondary btn-sm" id="puReload" type="button">Refresh</button></div>
-        ${users.length ? `<div class="table-wrap"><table class="table">
-          <thead><tr><th>Participant</th><th>Mobile</th><th>Tehsil</th><th>Quizzes</th><th>Best</th><th>Joined</th><th></th></tr></thead>
-          <tbody>${users.map((u) => `
-            <tr>
-              <td><div class="row" style="gap:8px"><div class="avatar avatar-sm">${esc(initials(u.name, u.surname))}</div><strong>${esc(fullName(u))}</strong></div></td>
-              <td>${esc(u.mobileMasked || '—')}</td>
-              <td>${esc(u.tehsil || '—')}</td>
-              <td>${fmtNum(u.quizzesPlayed || 0)}</td>
-              <td>${fmtNum(u.bestScore || 0)}</td>
-              <td class="hint">${fmtDate(u.createdAt)}</td>
-              <td><button class="btn btn-ghost btn-sm" type="button" data-open-user="${esc(u.id)}">History</button></td>
-            </tr>`).join('')}</tbody></table></div>`
-          : emptyBox('users', 'No participants yet', 'Share the user portal link so people can register.')}
-      </section>`;
-    body.querySelector('#puReload').addEventListener('click', () => renderParticipants(body));
-    body.querySelectorAll('[data-open-user]').forEach((el) => el.addEventListener('click', () => { cur.sessionId = el.getAttribute('data-open-user'); attemptsCache = null; render(); }));
+        <div class="card-head"><h3 class="card-title">${icons.users} Registered participants</h3><span class="pill pill-idle">${fmtNum(state.users.total ?? all.length)} total</span></div>
+        <div class="row">
+          <input class="input grow" id="userSearch" placeholder="Search by name, mobile or tehsil" value="${esc(state.userQuery || '')}" />
+          <button class="btn btn-ghost" id="usersRefresh" type="button">${icons.clock}<span>Refresh</span></button>
+        </div>
+      </section>
+      <section class="card" id="usersTableCard"></section>
+    </div>`;
+    const paintTable = () => {
+      const card = el.querySelector('#usersTableCard');
+      if (!card) return;
+      const q = (state.userQuery || '').trim().toLowerCase();
+      const rows = all.filter((u) => !q || `${u.name} ${u.surname} ${u.mobile || ''} ${u.tehsil || ''}`.toLowerCase().includes(q));
+      card.innerHTML = `<div class="card-head"><h3 class="card-title">${icons.list} ${fmtNum(rows.length)} shown</h3></div>
+        ${rows.length ? tableHtml(['Participant', 'Mobile', 'Tehsil', 'Quizzes', 'Total score', 'Best', 'Wins', 'Registered'], rows.map((u) => [
+          `<span class="bold">${esc(u.name)} ${esc(u.surname)}</span>`,
+          `<span class="mono small">${esc(u.mobile || '—')}</span>`,
+          esc(u.tehsil || '—'),
+          fmtNum(u.quizzesPlayed || 0),
+          fmtNum(u.totalScore || 0),
+          fmtNum(u.bestScore || 0),
+          fmtNum(u.wins || 0),
+          `<span class="small muted">${esc(fmtDate(u.createdAt))}</span>`
+        ])) : '<div class="muted small">No participants match this search.</div>'}`;
+    };
+    paintTable();
+    const inp = el.querySelector('#userSearch');
+    if (inp) inp.addEventListener('input', () => { state.userQuery = inp.value; paintTable(); });
+    const rb = el.querySelector('#usersRefresh');
+    if (rb) rb.addEventListener('click', () => { state.users = null; paintView(); });
   }
 
   // ---------- BROADCAST ----------
-  async function renderBroadcast(body) {
-    await refreshBroadcasts();
-    if (disposed) return;
-    body.innerHTML = `
-      <div class="grid grid-2">
-        <section class="card">
-          <div class="card-head"><div><h2 class="h3">Send a broadcast</h2><p class="hint">Appears instantly on every signed-in participant's screen.</p></div></div>
-          <label class="label" for="bcMsg">Message</label>
-          <textarea class="input" id="bcMsg" rows="3" maxlength="300" placeholder="e.g. Next quiz starts in 5 minutes — get ready!"></textarea>
-          <label class="label" for="bcType" style="margin-top:10px">Style</label>
-          <select class="input" id="bcType"><option value="info">Info</option><option value="warning">Warning</option><option value="success">Success</option></select>
-          <button class="btn btn-primary" id="bcSend" type="button" style="margin-top:12px">${icons.megaphone || icons.bolt}Send to everyone</button>
-        </section>
-        <section class="card">
-          <div class="card-head"><div><h2 class="h3">Recent broadcasts</h2><p class="hint">${broadcasts.length} sent</p></div></div>
-          ${broadcasts.length ? broadcasts.slice(0, 12).map((b) => `
-            <div class="bc-row">
-              <div><strong>${esc(b.message)}</strong><span class="hint">${fmtDateTime(b.createdAt)}${b.type && b.type !== 'info' ? ' · ' + esc(b.type) : ''}</span></div>
-            </div>`).join('') : '<p class="hint">Nothing sent yet.</p>'}
-        </section>
-      </div>`;
-    body.querySelector('#bcSend').addEventListener('click', async (e) => {
-      const msg = body.querySelector('#bcMsg').value.trim();
-      if (!msg) return toast('Type a message first.', 'warning');
-      try {
-        await withBusy(e.currentTarget, () => api.adminBroadcast({ message: msg, type: body.querySelector('#bcType').value }));
-        toast('Broadcast sent', 'success');
-        renderBroadcast(body);
-      } catch (ex) { toast(ex.message, 'danger'); }
+  function onBroadcastEvent(b) {
+    if (!b || state.disposed) return;
+    if (state.broadcasts && !state.broadcasts.some((x) => x.id === b.id)) state.broadcasts.push(b);
+    if (parseRoute().view === 'broadcast') {
+      const ta = root.querySelector('#bcForm [name=message]');
+      if (ta) state.bcDraft = ta.value;
+      paintView();
+    }
+  }
+
+  function paintBroadcast(el) {
+    if (!state.broadcasts) {
+      return needLoad(el, 'broadcasts', async () => {
+        const d = await adm.get('/api/admin/broadcasts');
+        state.broadcasts = d.broadcasts || [];
+      }, 'Loading broadcasts…');
+    }
+    const list = [...(state.broadcasts || [])].reverse().slice(0, 30);
+    el.innerHTML = `
+    <div class="stack">
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">${icons.megaphone} Send a live announcement</h3></div>
+        <form id="bcForm" class="form" novalidate>
+          <label class="field"><span>Message</span><textarea class="input" name="message" rows="2" maxlength="500" placeholder="e.g. Round 2 starts in two minutes">${esc(state.bcDraft || '')}</textarea></label>
+          <label class="field"><span>Style</span><select class="input" name="type">
+            <option value="info">Info</option><option value="success">Success</option>
+            <option value="warning">Warning</option><option value="danger">Alert</option>
+          </select></label>
+          <div class="form-error" role="alert"></div>
+          <button class="btn btn-primary" type="submit">${icons.send}<span>Send to everyone</span></button>
+        </form>
+        <div class="hint">The announcement pops up instantly on every open participant screen.</div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">${icons.history} Recent announcements</h3></div>
+        ${list.length ? list.map((b) => `<div class="bc-item">
+          <span class="pill ${b.type === 'success' ? 'pill-success' : (b.type === 'warning' || b.type === 'danger') ? 'pill-warn' : 'pill-idle'}">${esc(b.type || 'info')}</span>
+          <div class="bc-msg">${esc(b.message)}</div>
+          <span class="muted small">${esc(fmtDateTime(b.createdAt))}</span>
+        </div>`).join('') : '<div class="muted small">Nothing sent yet.</div>'}
+      </section>
+    </div>`;
+    const form = el.querySelector('#bcForm');
+    form.message.addEventListener('input', () => { state.bcDraft = form.message.value; });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const message = form.message.value.trim();
+      if (message.length < 2) { setFormError(form, 'Write a message first.'); return; }
+      const btn = form.querySelector('button[type=submit]');
+      withBusy(btn, async () => {
+        try {
+          const d = await adm.post('/api/admin/broadcasts', { message, type: form.type.value });
+          if (state.broadcasts && d.broadcast && !state.broadcasts.some((b) => b.id === d.broadcast.id)) {
+            state.broadcasts.push(d.broadcast);
+          }
+          state.bcDraft = '';
+          toast('Announcement sent.', 'success');
+          paintView();
+        } catch (err) { setFormError(form, err?.message || 'Could not send the announcement.'); }
+      });
     });
   }
 
   // ---------- ADS ----------
-  async function renderAds(body) {
-    await loadAds();
-    if (disposed) return;
-    body.innerHTML = `
-      <section class="card">
-        <div class="card-head"><div><h2 class="h3">Ad banners</h2><p class="hint">Shown between questions and on the user portal. ${ads.filter((a) => a.active !== false).length} active.</p></div><button class="btn btn-primary" id="adNew" type="button">${icons.plus}Add banner</button></div>
-        ${ads.length ? `<div class="ad-grid">${ads.map(adCardHtml).join('')}</div>` : emptyBox('image', 'No ad banners yet', 'Add a banner image and it will rotate on participant screens between questions.')}
-      </section>`;
-    body.querySelector('#adNew').addEventListener('click', () => openAdModal(null));
-    body.querySelectorAll('[data-ad-toggle]').forEach((el) => el.addEventListener('click', async () => {
-      const id = el.getAttribute('data-ad-toggle');
-      const ad = ads.find((a) => a.id === id);
-      try { await withBusy(el, () => api.adminUpdateAd(id, { active: ad.active === false })); toast(ad.active === false ? 'Banner activated' : 'Banner paused', 'success'); await renderAds(body); } catch (e) { toast(e.message, 'danger'); }
-    }));
-    body.querySelectorAll('[data-ad-edit]').forEach((el) => el.addEventListener('click', () => openAdModal(ads.find((a) => a.id === el.getAttribute('data-ad-edit')))));
-    body.querySelectorAll('[data-ad-del]').forEach((el) => el.addEventListener('click', async () => {
-      const id = el.getAttribute('data-ad-del');
-      const ok = await confirmDialog({ title: 'Delete this banner?', message: 'It will no longer appear on participant screens.', confirmLabel: 'Delete', danger: true });
-      if (!ok) return;
-      try { await withBusy(el, () => api.adminDeleteAd(id)); toast('Banner deleted', 'success'); await renderAds(body); } catch (e) { toast(e.message, 'danger'); }
-    }));
-  }
-
   function adCardHtml(a) {
-    const active = a.active !== false;
-    return `
-      <article class="qcard">
-        <div class="ad-thumb">${a.imageUrl ? `<img src="${esc(a.imageUrl)}" alt="${esc(a.title || 'Ad banner')}">` : '<span class="hint">No image</span>'}</div>
-        <div class="qcard-top"><h3 class="qcard-title">${esc(a.title || 'Untitled ad')}</h3><span class="pill ${active ? 'pill-success' : 'pill-idle'}">${active ? 'Active' : 'Paused'}</span></div>
-        <p class="hint">${a.durationSeconds || 5}s per slide${a.linkUrl ? ' · links to ' + esc(a.linkUrl) : ''}</p>
-        <div class="qcard-actions">
-          <button class="btn btn-secondary btn-sm" type="button" data-ad-toggle="${esc(a.id)}">${active ? 'Pause' : 'Activate'}</button>
-          <button class="btn btn-ghost btn-sm" type="button" data-ad-edit="${esc(a.id)}">Edit</button>
-          <button class="btn btn-ghost btn-sm text-danger" type="button" data-ad-del="${esc(a.id)}" aria-label="Delete">${icons.trash}</button>
-        </div>
-      </article>`;
+    return `<section class="card ad-card">
+      <div class="ad-thumb">${a.imageUrl ? `<img src="${esc(a.imageUrl)}" alt="${esc(a.title || 'Ad')}" loading="lazy" />` : ''}</div>
+      <div class="card-head"><h3 class="card-title">${esc(a.title || 'Untitled ad')}</h3><span class="pill ${a.active ? 'pill-success' : 'pill-idle'}">${a.active ? 'Active' : 'Paused'}</span></div>
+      <div class="muted small">Shown for ${fmtNum(a.durationSeconds || 8)}s between questions and in the lobby.</div>
+      <div class="action-row mt-16">
+        <button class="btn btn-ghost btn-sm" data-ad-edit="${esc(a.id)}" type="button">${icons.edit}<span>Edit</span></button>
+        <button class="btn btn-ghost btn-sm" data-ad-toggle="${esc(a.id)}" type="button">${icons.eye}<span>${a.active ? 'Pause' : 'Activate'}</span></button>
+        <button class="btn btn-ghost btn-sm" data-ad-del="${esc(a.id)}" type="button">${icons.trash}<span>Delete</span></button>
+      </div>
+    </section>`;
   }
 
-  function openAdModal(ad) {
-    const d = ad ? { ...ad } : { title: '', imageUrl: '', linkUrl: '', durationSeconds: 5, active: true };
-    const modal = openModal(`
-      <div class="modal-head"><h3 class="h3">${ad ? 'Edit banner' : 'Add banner'}</h3></div>
-      <div class="modal-body">
-        <label class="label" for="adTitle">Title</label>
-        <input class="input" id="adTitle" value="${esc(d.title || '')}" maxlength="120" placeholder="Sponsor name or headline">
-        <label class="label" for="adImg" style="margin-top:10px">Image URL</label>
-        <input class="input" id="adImg" value="${esc(d.imageUrl || '')}" maxlength="500" placeholder="https://… or upload below">
-        <label class="label" for="adFile" style="margin-top:10px">Or upload an image</label>
-        <input class="input" id="adFile" type="file" accept="image/*">
-        <label class="label" for="adLink" style="margin-top:10px">Click-through link (optional)</label>
-        <input class="input" id="adLink" value="${esc(d.linkUrl || '')}" maxlength="500" placeholder="https://…">
-        <label class="label" for="adDur" style="margin-top:10px">Show for (seconds)</label>
-        <input class="input" id="adDur" type="number" min="2" max="60" value="${Number(d.durationSeconds) || 5}" style="max-width:120px">
-        ${ad ? `<label class="qm-opt-check" style="margin-top:10px"><input type="checkbox" id="adActive" ${d.active !== false ? 'checked' : ''}><span>Active</span></label>` : ''}
-        <div id="adErr" class="form-err" hidden style="margin-top:8px"></div>
-        <div id="adOk" class="form-ok" hidden style="margin-top:8px"></div>
-        <div class="row" style="gap:8px; justify-content:flex-end; margin-top:14px">
-          <button class="btn btn-ghost" type="button" data-close>Cancel</button>
-          <button class="btn btn-primary" id="adSave" type="button">${ad ? 'Save' : 'Add banner'}</button>
+  function paintAds(el) {
+    if (!state.ads) {
+      return needLoad(el, 'ads', async () => {
+        const d = await adm.get('/api/admin/ads');
+        state.ads = d.ads || [];
+      }, 'Loading ads…');
+    }
+    const list = state.ads || [];
+    el.innerHTML = `
+    <div class="stack">
+      <div class="action-row">
+        <button class="btn btn-primary" id="addAdBtn" type="button">${icons.plus}<span>New ad</span></button>
+        <button class="btn btn-ghost" id="adsRefresh" type="button">${icons.clock}<span>Refresh</span></button>
+      </div>
+      ${list.length ? `<div class="grid grid-2">${list.map(adCardHtml).join('')}</div>`
+        : `<div class="card">${emptyBox(icons.image, 'No ads yet', 'Add sponsored banners to show between questions and while participants wait in the lobby.')}</div>`}
+    </div>`;
+    el.querySelector('#addAdBtn')?.addEventListener('click', () => openAdModal(null));
+    el.querySelector('#adsRefresh')?.addEventListener('click', () => { state.ads = null; paintView(); });
+    el.querySelectorAll('[data-ad-edit]').forEach((b) => b.addEventListener('click', () => {
+      const ad = list.find((a) => a.id === b.dataset.adEdit);
+      if (ad) openAdModal(ad);
+    }));
+    el.querySelectorAll('[data-ad-toggle]').forEach((b) => b.addEventListener('click', async () => {
+      const ad = list.find((a) => a.id === b.dataset.adToggle);
+      if (!ad) return;
+      await withBusy(b, async () => {
+        try {
+          const d = await adm.put(`/api/admin/ads/${encodeURIComponent(ad.id)}`, { active: !ad.active });
+          const updated = d.ad || { ...ad, active: !ad.active };
+          state.ads = (state.ads || []).map((a) => (a.id === ad.id ? updated : a));
+          toast(updated.active ? 'Ad activated.' : 'Ad paused.', 'success');
+          paintView();
+        } catch (err) { toast(err?.message || 'Could not update the ad.', 'danger'); }
+      });
+    }));
+    el.querySelectorAll('[data-ad-del]').forEach((b) => b.addEventListener('click', async () => {
+      const ad = list.find((a) => a.id === b.dataset.adDel);
+      if (!ad) return;
+      const ok = await confirmDialog({ title: 'Delete this ad?', message: `“${ad.title || 'Untitled ad'}” will stop showing to participants.`, confirmLabel: 'Delete ad', danger: true });
+      if (!ok) return;
+      await withBusy(b, async () => {
+        try {
+          await adm.del(`/api/admin/ads/${encodeURIComponent(ad.id)}`);
+          state.ads = (state.ads || []).filter((a) => a.id !== ad.id);
+          toast('Ad deleted.', 'success');
+          paintView();
+        } catch (err) { toast(err?.message || 'Could not delete the ad.', 'danger'); }
+      });
+    }));
+  }
+
+  async function refreshAds() {
+    try {
+      const d = await adm.get('/api/admin/ads');
+      state.ads = d.ads || [];
+    } catch { state.ads = null; }
+  }
+
+  function openAdModal(existing) {
+    const isEdit = Boolean(existing);
+    const d = {
+      title: existing?.title || '',
+      imageUrl: existing?.imageUrl || '',
+      durationSeconds: existing?.durationSeconds ?? 8,
+      active: existing ? existing.active !== false : true
+    };
+    const dlg = openModal(`
+      <div class="modal-head"><h3 class="modal-title">${isEdit ? 'Edit ad' : 'New ad'}</h3>
+        <button class="icon-btn" data-close type="button" aria-label="Close">${icons.x}</button></div>
+      <form id="adForm" novalidate>
+        <div class="modal-body">
+          <div class="form">
+            <label class="field"><span>Title</span><input class="input" name="title" maxlength="80" value="${esc(d.title)}" placeholder="e.g. NJMS Academy admissions open" /></label>
+            <div class="field"><span>Banner image <span class="faint">(URL or upload)</span></span>
+              <div class="row">
+                <input class="input grow" name="imageUrl" type="url" value="${esc(d.imageUrl)}" placeholder="https://…" />
+                <label class="btn btn-ghost"><span>${icons.upload} Upload</span><input type="file" name="adFile" accept="image/*" hidden /></label>
+              </div>
+              ${d.imageUrl ? `<div class="ad-thumb small-thumb"><img src="${esc(d.imageUrl)}" alt="" /></div>` : '<div class="hint">Upload a wide banner image or paste a direct https image link.</div>'}
+            </div>
+            <div class="grid grid-2">
+              <label class="field"><span>Display duration (seconds)</span><input class="input" name="durationSeconds" type="number" min="3" max="120" value="${esc(d.durationSeconds)}" /></label>
+              <label class="field"><span>Status</span>
+                <label class="opt-row-key"><input type="checkbox" name="active" ${d.active ? 'checked' : ''} /><span>Active — show to participants</span></label>
+              </label>
+            </div>
+            <div class="form-error" role="alert"></div>
+          </div>
         </div>
-      </div>`);
-    const $ = (s) => modal.querySelector(s);
-    modal.querySelector('[data-close]').addEventListener('click', () => modal.remove());
-    modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
-    $('#adFile').addEventListener('change', async () => {
-      const file = $('#adFile').files[0]; if (!file) return;
-      const fd = new FormData(); fd.append('file', file);
-      try { const r = await api.adminUpload(fd); $('#adImg').value = r.url; setFormSuccess($('#adOk'), 'Image uploaded.'); } catch (e) { setFormError($('#adErr'), e.message || 'Upload failed'); }
-    });
-    $('#adSave').addEventListener('click', async (e) => {
-      const payload = {
-        title: $('#adTitle').value.trim(), imageUrl: $('#adImg').value.trim(),
-        linkUrl: $('#adLink').value.trim(), durationSeconds: Math.min(60, Math.max(2, Number($('#adDur').value) || 5)),
-        active: ad ? $('#adActive').checked : true
-      };
-      if (!payload.title) return setFormError($('#adErr'), 'Give the banner a title.');
-      if (!payload.imageUrl) return setFormError($('#adErr'), 'Add an image URL or upload a file.');
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-close type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">${icons.check}<span>${isEdit ? 'Save ad' : 'Create ad'}</span></button>
+        </div>
+      </form>`, { wide: true });
+
+    const form = dlg.root.querySelector('#adForm');
+    const fileInput = form.querySelector('[name=adFile]');
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      setFormError(form, '');
       try {
-        if (ad) await withBusy(e.currentTarget, () => api.adminUpdateAd(ad.id, payload));
-        else await withBusy(e.currentTarget, () => api.adminCreateAd(payload));
-        toast(ad ? 'Banner saved' : 'Banner added', 'success');
-        modal.remove();
-        if (cur.view === 'ads') render();
-      } catch (ex) { setFormError($('#adErr'), ex.message || 'Could not save banner'); }
+        const res = await adm.upload(file);
+        d.imageUrl = res.url;
+        form.imageUrl.value = res.url;
+        const prev = form.querySelector('.ad-thumb');
+        if (prev) prev.querySelector('img')?.setAttribute('src', res.url);
+        else {
+          const wrap = document.createElement('div');
+          wrap.className = 'ad-thumb small-thumb';
+          wrap.innerHTML = `<img src="${esc(res.url)}" alt="" />`;
+          form.querySelector('.field .row').after(wrap);
+        }
+        toast('Image uploaded.', 'success');
+      } catch (err) { fileInput.value = ''; setFormError(form, err?.message || 'Upload failed.'); }
     });
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const payload = {
+        title: form.title.value.trim(),
+        imageUrl: form.imageUrl.value.trim(),
+        durationSeconds: Number(form.durationSeconds.value) || 8,
+        active: Boolean(form.active.checked)
+      };
+      if (!payload.imageUrl) { setFormError(form, 'Upload an ad image or enter an image URL.'); return; }
+      const btn = form.querySelector('button[type=submit]');
+      withBusy(btn, async () => {
+        try {
+          if (isEdit) await adm.put(`/api/admin/ads/${encodeURIComponent(existing.id)}`, payload);
+          else await adm.post('/api/admin/ads', payload);
+          dlg.close();
+          toast(isEdit ? 'Ad saved.' : 'Ad created.', 'success');
+          await refreshAds();
+          paintView();
+        } catch (err) { setFormError(form, err?.message || 'Could not save the ad.'); }
+      });
+    });
+    return dlg;
   }
 
   // ---------- SETTINGS ----------
-  function renderSettings(body) {
-    body.innerHTML = `
-      <div class="grid grid-2">
-        <section class="card">
-          <div class="card-head"><div><h2 class="h3">Admin account</h2><p class="hint">Change the password used to open this admin panel.</p></div></div>
-          <label class="label" for="pwCur">Current password</label>
-          <input class="input" id="pwCur" type="password" autocomplete="current-password">
-          <label class="label" for="pwNew" style="margin-top:10px">New password</label>
-          <input class="input" id="pwNew" type="password" autocomplete="new-password">
-          <label class="label" for="pwAgain" style="margin-top:10px">Repeat new password</label>
-          <input class="input" id="pwAgain" type="password" autocomplete="new-password">
-          <div id="pwErr" class="form-err" hidden style="margin-top:8px"></div>
-          <div id="pwOk" class="form-ok" hidden style="margin-top:8px"></div>
-          <button class="btn btn-primary" id="pwSave" type="button" style="margin-top:12px">${icons.save || icons.check}Update password</button>
-        </section>
-        <section class="card">
-          <div class="card-head"><div><h2 class="h3">Live leaderboard</h2><p class="hint">How many top positions the final podium shows.</p></div></div>
-          <label class="label" for="setWinners">Winners shown on final podium</label>
-          <input class="input" id="setWinners" type="number" min="1" max="10" value="${Number(live?.winnersCount) || 5}" style="max-width:120px">
-          <div id="setErr" class="form-err" hidden style="margin-top:8px"></div>
-          <button class="btn btn-primary" id="setSave" type="button" style="margin-top:12px">Save settings</button>
-          <hr class="sep">
-          <h3 class="h4">Environment</h3>
-          <p class="hint">OTP delivery is configured on the server. Demo OTP mode is for testing only; connect an SMS provider in Settings → Environment variables for real numbers.</p>
-        </section>
-      </div>`;
-    body.querySelector('#pwSave').addEventListener('click', async (e) => {
-      const err = body.querySelector('#pwErr'); const ok = body.querySelector('#pwOk');
-      err.hidden = true; ok.hidden = true;
-      const curPw = body.querySelector('#pwCur').value;
-      const a = body.querySelector('#pwNew').value; const b = body.querySelector('#pwAgain').value;
-      if (!curPw || !a) return setFormError(err, 'Fill in your current and new password.');
-      if (a.length < 6) return setFormError(err, 'New password must be at least 6 characters.');
-      if (a !== b) return setFormError(err, 'New passwords do not match.');
-      try {
-        await withBusy(e.currentTarget, () => api.adminChangePassword({ currentPassword: curPw, newPassword: a }));
-        setFormSuccess(ok, 'Password updated. Use it next time you sign in.');
-        body.querySelector('#pwCur').value = ''; body.querySelector('#pwNew').value = ''; body.querySelector('#pwAgain').value = '';
-      } catch (ex) { setFormError(err, ex.message || 'Could not update password'); }
-    });
-    body.querySelector('#setSave').addEventListener('click', async (e) => {
-      const err = body.querySelector('#setErr'); err.hidden = true;
-      const w = Number(body.querySelector('#setWinners').value);
-      if (!Number.isInteger(w) || w < 1 || w > 10) return setFormError(err, 'Choose between 1 and 10 winners.');
-      try {
-        await withBusy(e.currentTarget, () => api.adminUpdateConfig({ winnersCount: w }));
-        toast('Settings saved', 'success');
-        await refreshDash();
-      } catch (ex) { setFormError(err, ex.message || 'Could not save settings'); }
+  function paintSettings(el) {
+    if (!state.config) {
+      return needLoad(el, 'config', async () => {
+        state.config = await adm.get('/api/admin/config');
+      }, 'Loading settings…');
+    }
+    const cfg = state.config || {};
+    el.innerHTML = `
+    <div class="stack">
+      ${state.me?.usingDefaultPassword ? `<div class="card warn-card">
+        <span class="warn-ico">${icons.shield}</span>
+        <div><strong>Default admin password in use.</strong>
+          <div class="muted small">Set <span class="mono">ADMIN_USERNAME</span> and <span class="mono">ADMIN_PASSWORD</span> in the deployment environment and redeploy to secure the host panel.</div></div>
+      </div>` : ''}
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">${icons.trophy} Leaderboard winners</h3></div>
+        <form id="cfgForm" class="form" novalidate>
+          <label class="field"><span>Winners highlighted on the leaderboard (1–10)</span>
+            <input class="input" name="winnersCount" type="number" min="1" max="10" value="${esc(cfg.winnersCount ?? 5)}" /></label>
+          <div class="form-error" role="alert"></div>
+          <button class="btn btn-primary" type="submit">${icons.check}<span>Save settings</span></button>
+        </form>
+        <div class="hint">Applies to the live leaderboard, the final results screen and the podium highlight.</div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h3 class="card-title">${icons.shield} Host account</h3></div>
+        <div class="kv-row"><span class="muted">Username</span><span class="mono">${esc(state.me?.username || 'admin')}</span></div>
+        <div class="muted small mt-8">The host username and password are configured with the <span class="mono">ADMIN_USERNAME</span> and <span class="mono">ADMIN_PASSWORD</span> environment variables. Changing them requires a redeploy.</div>
+      </section>
+    </div>`;
+    const form = el.querySelector('#cfgForm');
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const winnersCount = Number(form.winnersCount.value);
+      if (!Number.isFinite(winnersCount) || winnersCount < 1 || winnersCount > 10) {
+        setFormError(form, 'Winners must be between 1 and 10.');
+        return;
+      }
+      const btn = form.querySelector('button[type=submit]');
+      withBusy(btn, async () => {
+        try {
+          const d = await adm.put('/api/admin/config', { winnersCount });
+          state.config = d;
+          toast('Settings saved.', 'success');
+          paintView();
+        } catch (err) { setFormError(form, err?.message || 'Could not save settings.'); }
+      });
     });
   }
 
-  boot();
-  return () => { if (!disposed) { if (clockTimer) clearInterval(clockTimer); if (stream) stream.close(); if (fallbackTimer) clearInterval(fallbackTimer); cleanups.forEach((f) => f()); disposed = true; } };
+  // ---------- teardown ----------
+  function stopLive() {
+    if (state.stream) { try { state.stream.close(); } catch { /* ignore */ } state.stream = null; }
+    if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+    if (state.refreshTimer) { clearTimeout(state.refreshTimer); state.refreshTimer = null; }
+    if (state.clockTimer) { clearInterval(state.clockTimer); state.clockTimer = null; }
+  }
+
+  function destroy() {
+    state.disposed = true;
+    stopLive();
+  }
+
+  return { render, destroy };
 }
