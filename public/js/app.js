@@ -667,16 +667,7 @@ export function createUserApp(root) {
             <div class="fact"><div class="fact-value">Live</div><div class="fact-label">Leaderboard after each question</div></div>
           </div>
         </div>
-        <div class="hero-art" aria-hidden="true">
-          <div class="mock-q">
-            <div class="mock-q-head"><span class="pill pill-violet">Question 3 of 10</span><span class="pill pill-live"><span class="online-dot"></span>LIVE</span></div>
-            <div class="mock-q-text">Which Maharashtrian festival welcomes the new year with Gudhi Padwa?</div>
-            <div class="mock-timer"><i></i></div>
-            <div class="mock-opt"><span class="mock-key">A</span>Diwali</div>
-            <div class="mock-opt"><span class="mock-key">B</span>Gudhi Padwa</div>
-            <div class="mock-opt"><span class="mock-key">C</span>Holi</div>
-          </div>
-        </div>
+
       </section>
       ${banner}
       ${upcomingPanelHtml(upcoming)}
