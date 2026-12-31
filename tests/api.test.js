@@ -534,7 +534,7 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   r = await call('/api/live/state', { token: ctx.userB.token });
   assert.equal(r.json.my.rank, 2);
   assert.equal(r.json.podium[0].isMe, false);
-  assert.equal(r.json.my.correctCount, 2);
+  assert.equal(r.json.my.correctCount, 1); // B got only Q4 (Orange City) right; Q2 partial is not a correct answer
 
   // actions after end
   assert.equal((await call('/api/live/join', { method: 'POST', token: ctx.userA.token })).status, 409);
