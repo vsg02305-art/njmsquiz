@@ -2007,7 +2007,7 @@ export function createAdminApp(root) {
             ${cfg.logoUrl && cfg.logoUrl !== DEFAULT_LOGO_URL ? `<button class="btn btn-danger btn-ghost" type="button" id="logoRemove">${icons.trash}<span>Remove custom logo</span></button>` : ''}
           </div>
         </div>
-        <div class="hint">PNG, JPG, WEBP or GIF up to 25 MB. The current default is the NJMS Quiz Up Event Badge. The logo appears in the participant portal header, the host panel and the sign-in screen; removing a custom logo restores the default badge.</div>
+        <div class="hint">PNG, JPG, WEBP or GIF up to 25 MB. The current default is the NJMS Quiz Up logo. The logo appears in the participant portal header, the host panel and the sign-in screen; removing a custom logo restores the default logo.</div>
       </section>
       <section class="card">
         <div class="card-head"><h3 class="card-title">${icons.shield} Host account</h3></div>

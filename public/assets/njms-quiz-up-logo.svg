@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 220" role="img" aria-labelledby="logoTitle logoDesc">
+  <title id="logoTitle">NJMS Quiz Up logo</title>
+  <desc id="logoDesc">A rounded royal purple game-show badge with a bold white Q and a gold arrow pointing up</desc>
+  <defs>
+    <linearGradient id="bg" x1="24" y1="16" x2="300" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3b1f8f"/>
+      <stop offset="0.58" stop-color="#241264"/>
+      <stop offset="1" stop-color="#120a3a"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="80" y1="20" x2="250" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff0b3"/>
+      <stop offset="0.5" stop-color="#ffd166"/>
+      <stop offset="1" stop-color="#ff9f1c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(150 108) rotate(90) scale(92)">
+      <stop offset="0" stop-color="#7c4dff" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#7c4dff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="white" x1="96" y1="47" x2="208" y2="157" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e8e1ff"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Badge body -->
+  <rect x="10" y="9" width="300" height="202" rx="56" fill="#120a3a"/>
+  <rect x="12" y="11" width="296" height="198" rx="54" fill="url(#bg)" stroke="url(#gold)" stroke-width="8"/>
+  <rect x="28" y="27" width="264" height="166" rx="42" fill="none" stroke="#ffffff" stroke-opacity="0.2" stroke-width="3"/>
+
+  <!-- Game-show glow and bulbs -->
+  <circle cx="150" cy="108" r="92" fill="url(#glow)"/>
+  <g fill="#ffd166">
+    <circle cx="43" cy="47" r="5"/>
+    <circle cx="277" cy="47" r="5"/>
+    <circle cx="43" cy="174" r="5"/>
+    <circle cx="277" cy="174" r="5"/>
+  </g>
+  <g fill="#ffffff" fill-opacity="0.55">
+    <circle cx="128" cy="39" r="3"/>
+    <circle cx="160" cy="33" r="3"/>
+    <circle cx="192" cy="39" r="3"/>
+  </g>
+
+  <!-- Stylized Q with upward arrow -->
+  <circle cx="145" cy="105" r="53" fill="none" stroke="url(#white)" stroke-width="21"/>
+  <path d="M139 137 L194 82" fill="none" stroke="url(#gold)" stroke-width="22" stroke-linecap="round"/>
+  <path d="M169 81 H195 V107" fill="none" stroke="url(#gold)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Motion accents for Quiz Up -->
+  <path d="M72 91 H89" stroke="#b9a7ff" stroke-width="8" stroke-linecap="round" opacity="0.85"/>
+  <path d="M64 110 H86" stroke="#ffd166" stroke-width="8" stroke-linecap="round" opacity="0.9"/>
+  <path d="M72 129 H89" stroke="#b9a7ff" stroke-width="8" stroke-linecap="round" opacity="0.85"/>
+
+  <!-- Sparkle -->
+  <path d="M245 68 L251 83 L266 89 L251 95 L245 110 L239 95 L224 89 L239 83 Z" fill="#fff0b3" opacity="0.95"/>
+</svg>

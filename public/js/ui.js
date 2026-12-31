@@ -6,8 +6,8 @@ export function esc(value) {
 }
 export function attr(value) { return esc(value); }
 
-// NJMS Quiz Up Event Badge is the default portal logo; admins can upload a custom one.
-export const DEFAULT_LOGO_URL = '/assets/njms-quiz-up-badge.png';
+// Dedicated NJMS Quiz Up logo is the default portal brand; admins can upload a custom one.
+export const DEFAULT_LOGO_URL = '/assets/njms-quiz-up-logo.svg';
 export const quizLogo = `<img class="logo-svg logo-img" src="${DEFAULT_LOGO_URL}" alt="NJMS Quiz Up logo" decoding="async" />`;
 
 export function brandLogo(logoUrl) {

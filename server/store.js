@@ -4,7 +4,8 @@ import crypto from 'node:crypto';
 
 export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
-export const DEFAULT_LOGO_URL = '/assets/njms-quiz-up-badge.png';
+export const DEFAULT_LOGO_URL = '/assets/njms-quiz-up-logo.svg';
+export const LEGACY_LOGO_URL = '/assets/njms-quiz-up-badge.png';
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 function defaults() {
@@ -40,7 +41,7 @@ class Store {
     const base = defaults();
     this.data = { ...base, ...(parsed || {}) };
     this.data.config = { ...base.config, ...(this.data.config || {}) };
-    if (!this.data.config.logoUrl) this.data.config.logoUrl = DEFAULT_LOGO_URL;
+    if (!this.data.config.logoUrl || this.data.config.logoUrl === LEGACY_LOGO_URL) this.data.config.logoUrl = DEFAULT_LOGO_URL;
     for (const key of ['users', 'quizzes', 'sessions', 'broadcasts', 'ads', 'notifications', 'otps']) {
       if (!Array.isArray(this.data[key])) this.data[key] = [];
     }
