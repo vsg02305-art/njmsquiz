@@ -482,7 +482,7 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   r = await call('/api/live/state', { token: ctx.userB.token });
   assert.equal(r.json.myAnswer.unanswered, true);
   assert.equal(r.json.myAnswer.correct, false);
-  assert.equal(r.json.my.answeredCount, 1);
+  assert.equal(r.json.my.answeredCount, 2); // B submitted Q1 and Q2, did not answer Q3
 
   // Q4 text answer with accepted alternate
   r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
