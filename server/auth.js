@@ -135,6 +135,19 @@ export function findOtp(otpId) {
   return store.db().otps.find((o) => o.id === otpId) || null;
 }
 
+/** Issue a fresh code for an existing OTP session (used by resend). */
+export function refreshOtpCode(otp) {
+  const now = Date.now();
+  const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+  otp.codeHash = hashCode(otp.id, code);
+  otp.expiresAt = now + OTP_TTL_SECONDS * 1000;
+  otp.resendAt = now + OTP_RESEND_SECONDS * 1000;
+  otp.attempts = 0;
+  otp.createdAt = now;
+  store.markDirty();
+  return code;
+}
+
 /**
  * Verify an OTP. Returns { ok, error } where error is one of
  * 'not_found' | 'expired' | 'locked' | 'invalid' | 'used'.
