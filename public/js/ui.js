@@ -8,16 +8,21 @@ export function attr(value) { return esc(value); }
 
 // NJMS Quiz Up game-show logo (quiz buzzer / magnifier Q badge with marquee dots).
 export const quizLogo = `<svg class="logo-svg" viewBox="0 0 64 64" role="img" aria-label="NJMS Quiz Up logo">
-  <rect x="3" y="3" width="58" height="58" rx="17" fill="#d9ff00"/>
-  <rect x="3" y="3" width="58" height="58" rx="17" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="2.5"/>
-  <rect x="7.5" y="7.5" width="49" height="49" rx="12.5" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="1.6" stroke-dasharray="4 4"/>
+  <defs>
+    <linearGradient id="njmsLogoGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d9ff00"/>
+      <stop offset="1" stop-color="#f59f0a"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#njmsLogoGrad)"/>
+  <rect x="7.5" y="7.5" width="49" height="49" rx="11" fill="none" stroke="rgba(0,0,0,0.35)" stroke-width="1.8" stroke-dasharray="4 4"/>
   <circle cx="32" cy="29" r="15.5" fill="#121212"/>
   <circle cx="32" cy="29" r="15.5" fill="none" stroke="#d9ff00" stroke-width="2.6"/>
-  <text x="32" y="36.5" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" font-weight="900" fill="#d9ff00">Q</text>
+  <text x="32" y="36.5" text-anchor="middle" font-family="Inter, Arial, Helvetica, sans-serif" font-size="20" font-weight="900" fill="#d9ff00">Q</text>
   <path d="M41.5 38.5 L49 46" stroke="#d9ff00" stroke-width="4.6" stroke-linecap="round"/>
-  <circle cx="14" cy="52" r="2.6" fill="#fff"/>
-  <circle cx="32" cy="52" r="2.6" fill="#fff"/>
-  <circle cx="50" cy="52" r="2.6" fill="#fff"/>
+  <circle cx="14" cy="52" r="2.4" fill="#121212"/>
+  <circle cx="32" cy="52" r="2.4" fill="#121212"/>
+  <circle cx="50" cy="52" r="2.4" fill="#121212"/>
 </svg>`;
 
 const P = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
