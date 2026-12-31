@@ -656,7 +656,7 @@ export function createUserApp(root) {
     setView(`
       <div data-landing-key="${esc(key)}">
       <section class="hero">
-        <div>
+        <div class="hero-copy">
           <div class="eyebrow">Nagpur Jila Maheshwari Sabha · Live quiz portal</div>
           <h1 class="hero-title">NJMS <em>Quiz Up</em></h1>
           <p class="hero-sub">Register on your phone with a quick OTP, join the live quiz from the host, answer timed questions of every kind and watch the leaderboard update live on the screen after every question.</p>
@@ -667,7 +667,9 @@ export function createUserApp(root) {
             <div class="fact"><div class="fact-value">Live</div><div class="fact-label">Leaderboard after each question</div></div>
           </div>
         </div>
-
+        <figure class="hero-art">
+          <img src="/assets/njms-quiz-up-event-badge.jpg" alt="NJMS Quiz Up Event Badge — brain, lightbulb, question marks and trophy" width="960" height="640" loading="eager" decoding="async" />
+        </figure>
       </section>
       ${banner}
       ${upcomingPanelHtml(upcoming)}
