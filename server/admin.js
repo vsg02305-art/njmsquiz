@@ -517,6 +517,16 @@ export function registerAdminApi(app) {
         // Question still open: reveal it first (scores and leaderboard) then advance.
         revealCurrentQuestion(session, now);
       }
+      if (session.status === 'leaderboard' && session.currentQuestionIndex + 1 >= session.questions.length) {
+        // Final question: keep the leaderboard on screen so the host can finish the quiz.
+        store.markDirty();
+        schedulePush();
+        res.json({
+          session: adminSessionDetail(session, db),
+          message: 'Final question revealed. Finish the quiz to show the final podium.'
+        });
+        return;
+      }
       nextQuestion(session, now);
       store.markDirty();
       schedulePush();
