@@ -1,0 +1,718 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'njms-api-'));
+process.env.ADMIN_USERNAME = 'host';
+process.env.ADMIN_PASSWORD = 'secret-host-pass';
+
+const { startServer } = await import('../server/index.js');
+const { stopTickLoop } = await import('../server/live.js');
+const { store } = await import('../server/store.js');
+
+const { server } = startServer({ port: 0, host: '127.0.0.1' });
+await new Promise((resolve) => (server.listening ? resolve() : server.once('listening', resolve)));
+const port = server.address().port;
+const base = `http://127.0.0.1:${port}`;
+
+async function call(pathname, { method = 'GET', body, token } = {}) {
+  const headers = {};
+  let payload;
+  if (body !== undefined) {
+    if (body instanceof FormData) {
+      payload = body;
+    } else {
+      headers['Content-Type'] = 'application/json';
+      payload = JSON.stringify(body);
+    }
+  }
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(base + pathname, { method, headers, body: payload });
+  const ct = res.headers.get('content-type') || '';
+  let json = null;
+  let text = '';
+  if (ct.includes('application/json')) json = await res.json();
+  else text = await res.text();
+  return { status: res.status, json, text, headers: res.headers };
+}
+
+async function registerUser({ name, surname, tehsil, mobile }) {
+  const request = await call('/api/auth/otp/request', {
+    method: 'POST',
+    body: { purpose: 'register', name, surname, tehsil, mobile }
+  });
+  assert.equal(request.status, 200, JSON.stringify(request.json));
+  assert.equal(request.json.demo, true);
+  assert.match(request.json.demoCode, /^\d{6}$/);
+  const verify = await call('/api/auth/otp/verify', {
+    method: 'POST',
+    body: { otpSessionId: request.json.otpSessionId, code: request.json.demoCode }
+  });
+  assert.equal(verify.status, 200, JSON.stringify(verify.json));
+  return verify.json;
+}
+
+async function loginAdmin() {
+  const res = await call('/api/admin/login', {
+    method: 'POST',
+    body: { username: 'host', password: 'secret-host-pass' }
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  return res.json.token;
+}
+
+const ctx = {};
+
+test('meta, participant registration, OTP verify, login and profile', async () => {
+  const meta = await call('/api/meta');
+  assert.equal(meta.status, 200);
+  assert.equal(meta.json.demoOtp, true);
+  assert.equal(meta.json.adminDefaultCredentials, false);
+  assert.ok(meta.json.tehsils.includes('Nagpur Urban'));
+
+  // invalid registration inputs
+  let r = await call('/api/auth/otp/request', {
+    method: 'POST',
+    body: { purpose: 'register', name: 'Aarav', surname: 'Deshmukh', tehsil: 'Nagpur Urban', mobile: '12345' }
+  });
+  assert.equal(r.status, 400);
+  r = await call('/api/auth/otp/request', {
+    method: 'POST',
+    body: { purpose: 'register', name: 'A', surname: 'Deshmukh', tehsil: 'Nagpur Urban', mobile: '9876543210' }
+  });
+  assert.equal(r.status, 400);
+  r = await call('/api/auth/otp/request', {
+    method: 'POST',
+    body: { purpose: 'register', name: 'Aarav', surname: 'Deshmukh', tehsil: 'Atlantis', mobile: '9876543210' }
+  });
+  assert.equal(r.status, 400);
+
+  // valid registration OTP
+  const reg = await call('/api/auth/otp/request', {
+    method: 'POST',
+    body: { purpose: 'register', name: 'Aarav', surname: 'Deshmukh', tehsil: 'Nagpur Urban', mobile: '9876543210' }
+  });
+  assert.equal(reg.status, 200);
+  assert.match(reg.json.demoCode, /^\d{6}$/);
+  assert.equal(reg.json.provider, 'demo');
+
+  // duplicate registration rejected
+  r = await call('/api/auth/otp/request', {
+    method: 'POST',
+    body: { purpose: 'register', name: 'Aarav', surname: 'Deshmukh', tehsil: 'Nagpur Urban', mobile: '9876543210' }
+  });
+  assert.equal(r.status, 409);
+
+  // wrong code then good code
+  const wrong = reg.json.demoCode === '000000' ? '111111' : '000000';
+  r = await call('/api/auth/otp/verify', {
+    method: 'POST',
+    body: { otpSessionId: reg.json.otpSessionId, code: wrong }
+  });
+  assert.equal(r.status, 400);
+  assert.match(r.json.error, /Incorrect OTP/);
+  assert.equal(r.json.attemptsLeft, 4);
+
+  r = await call('/api/auth/otp/verify', { method: 'POST', body: { otpSessionId: reg.json.otpSessionId, code: '123' } });
+  assert.equal(r.status, 400);
+
+  const verified = await call('/api/auth/otp/verify', {
+    method: 'POST',
+    body: { otpSessionId: reg.json.otpSessionId, code: reg.json.demoCode }
+  });
+  assert.equal(verified.status, 200);
+  assert.ok(verified.json.token);
+  assert.equal(verified.json.user.name, 'Aarav');
+  assert.equal(verified.json.user.mobile, '9876543210');
+  assert.equal(verified.json.user.passwordHash, undefined);
+  ctx.userA = { token: verified.json.token, id: verified.json.user.id };
+
+  // OTP session cannot be reused
+  r = await call('/api/auth/otp/verify', {
+    method: 'POST',
+    body: { otpSessionId: reg.json.otpSessionId, code: reg.json.demoCode }
+  });
+  assert.equal(r.status, 410);
+
+  // profile
+  r = await call('/api/me', { token: ctx.userA.token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.user.name, 'Aarav');
+  assert.equal(r.json.stats.quizzesPlayed, 0);
+  assert.equal(r.json.activeSession, null);
+  assert.equal((await call('/api/me')).status, 401);
+  assert.equal((await call('/api/me', { token: 'bad.token' })).status, 401);
+  assert.equal((await call('/api/admin/quizzes', { token: ctx.userA.token })).status, 401);
+
+  r = await call('/api/me', { method: 'PATCH', token: ctx.userA.token, body: { name: 'Aaravkumar', tehsil: 'Katol' } });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.user.name, 'Aaravkumar');
+  assert.equal(r.json.user.tehsil, 'Katol');
+  r = await call('/api/me', { method: 'PATCH', token: ctx.userA.token, body: { tehsil: 'Nowhere' } });
+  assert.equal(r.status, 400);
+  r = await call('/api/me', { method: 'PATCH', token: ctx.userA.token, body: {} });
+  assert.equal(r.status, 400);
+
+  // login: unregistered number
+  r = await call('/api/auth/otp/request', {
+    method: 'POST',
+    body: { purpose: 'login', mobile: '9000000000' }
+  });
+  assert.equal(r.status, 404);
+
+  // login with resend
+  const loginReq = await call('/api/auth/otp/request', {
+    method: 'POST',
+    body: { purpose: 'login', mobile: '9876543210' }
+  });
+  assert.equal(loginReq.status, 200);
+  r = await call('/api/auth/otp/resend', { method: 'POST', body: { otpSessionId: loginReq.json.otpSessionId } });
+  assert.equal(r.status, 429);
+  assert.ok(r.json.waitSeconds >= 1);
+
+  // simulate cooldown elapsed, then successful resend
+  const otpRow = store.db().otps.find((o) => o.id === loginReq.json.otpSessionId);
+  otpRow.resendAt = Date.now() - 1;
+  const resent = await call('/api/auth/otp/resend', { method: 'POST', body: { otpSessionId: loginReq.json.otpSessionId } });
+  assert.equal(resent.status, 200);
+  assert.match(resent.json.demoCode, /^\d{6}$/);
+  if (resent.json.demoCode !== loginReq.json.demoCode) {
+    r = await call('/api/auth/otp/verify', {
+      method: 'POST',
+      body: { otpSessionId: loginReq.json.otpSessionId, code: loginReq.json.demoCode }
+    });
+    assert.equal(r.status, 400);
+  }
+  const login = await call('/api/auth/otp/verify', {
+    method: 'POST',
+    body: { otpSessionId: loginReq.json.otpSessionId, code: resent.json.demoCode }
+  });
+  assert.equal(login.status, 200);
+  r = await call('/api/me', { token: login.json.token });
+  assert.equal(r.json.user.name, 'Aaravkumar');
+  assert.equal(r.json.user.id, ctx.userA.id);
+});
+
+test('admin login, quiz setup, question types and validation', async () => {
+  let r = await call('/api/admin/login', { method: 'POST', body: { username: 'host', password: 'wrong' } });
+  assert.equal(r.status, 401);
+  ctx.adminToken = await loginAdmin();
+
+  r = await call('/api/admin/me', { token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.username, 'host');
+  assert.equal(r.json.usingDefaultPassword, false);
+  assert.equal((await call('/api/admin/me')).status, 401);
+
+  r = await call('/api/admin/quizzes', { method: 'POST', token: ctx.adminToken, body: { title: 'No' } });
+  assert.equal(r.status, 400);
+
+  r = await call('/api/admin/quizzes', {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { title: 'Nagpur Gyan Utsav', description: 'Live quiz on Nagpur heritage', defaultTimerSeconds: 20, countdownSeconds: 0 }
+  });
+  assert.equal(r.status, 201);
+  ctx.quizId = r.json.quiz.id;
+
+  r = await call(`/api/admin/quizzes/${ctx.quizId}`, {
+    method: 'PUT',
+    token: ctx.adminToken,
+    body: { title: 'Nagpur Gyan Utsav 2025', description: 'Live quiz on Nagpur heritage' }
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.quiz.title, 'Nagpur Gyan Utsav 2025');
+
+  const addQuestion = async (body) => {
+    const res = await call(`/api/admin/quizzes/${ctx.quizId}/questions`, { method: 'POST', token: ctx.adminToken, body });
+    assert.equal(res.status, 201, JSON.stringify(res.json));
+    return res.json.question;
+  };
+
+  // invalid question (single with no correct answer)
+  r = await call(`/api/admin/quizzes/${ctx.quizId}/questions`, {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { type: 'single', text: 'Broken?', options: [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }], correctOptionIds: [] }
+  });
+  assert.equal(r.status, 400);
+  assert.match(r.json.error, /exactly one correct/i);
+
+  r = await call(`/api/admin/quizzes/${ctx.quizId}/questions`, {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: {
+      type: 'image',
+      text: 'Unsafe?',
+      options: [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }],
+      correctOptionIds: ['a'],
+      mediaUrl: 'javascript:alert(1)'
+    }
+  });
+  assert.equal(r.status, 400);
+
+  const q1 = await addQuestion({
+    type: 'single',
+    text: 'Which river flows through Nagpur?',
+    options: [{ id: 'a', text: 'Nag River' }, { id: 'b', text: 'Pench River' }, { id: 'c', text: 'Godavari River' }],
+    correctOptionIds: ['a'],
+    timerSeconds: 30,
+    points: 1000
+  });
+  const q2 = await addQuestion({
+    type: 'multiple',
+    text: 'Which of these cities are in Maharashtra?',
+    options: [{ id: 'm1', text: 'Nagpur' }, { id: 'm2', text: 'Amravati' }, { id: 'm3', text: 'Surat' }],
+    correctOptionIds: ['m1', 'm2'],
+    points: 1000
+  });
+  const q3 = await addQuestion({
+    type: 'truefalse',
+    text: 'Nagpur is the winter capital of Maharashtra.',
+    options: [{ id: 't', text: 'True' }, { id: 'f', text: 'False' }],
+    correctOptionIds: ['f'],
+    points: 1000
+  });
+  const q4 = await addQuestion({
+    type: 'text',
+    text: 'Name the famous orange city of Vidarbha.',
+    correctText: 'Nagpur',
+    acceptedAnswers: ['Orange City'],
+    points: 1000
+  });
+  const q5 = await addQuestion({
+    type: 'image',
+    text: 'Which landmark is shown in the picture?',
+    options: [{ id: 'x', text: 'Deekshabhoomi' }, { id: 'y', text: 'Sitabuldi Fort' }],
+    correctOptionIds: ['x'],
+    mediaUrl: '/uploads/image_demo.png',
+    points: 1000
+  });
+  ctx.q = { q1, q2, q3, q4, q5 };
+
+  r = await call(`/api/admin/quizzes/${ctx.quizId}`, { token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.quiz.questions.length, 5);
+  assert.deepEqual(
+    r.json.quiz.questions.map((q) => q.type),
+    ['single', 'multiple', 'truefalse', 'text', 'image']
+  );
+
+  // reorder
+  const ids = r.json.quiz.questions.map((q) => q.id);
+  r = await call(`/api/admin/quizzes/${ctx.quizId}/questions/reorder`, {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { order: [...ids].reverse() }
+  });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.quiz.questions.map((q) => q.id), [...ids].reverse());
+  r = await call(`/api/admin/quizzes/${ctx.quizId}/questions/reorder`, {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { order: [...ids].reverse() }
+  });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.quiz.questions.map((q) => q.id), ids);
+  r = await call(`/api/admin/quizzes/${ctx.quizId}/questions/reorder`, {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { order: ['bogus'] }
+  });
+  assert.equal(r.status, 400);
+
+  // update + temp add/delete
+  r = await call(`/api/admin/quizzes/${ctx.quizId}/questions/${q4.id}`, {
+    method: 'PUT',
+    token: ctx.adminToken,
+    body: { ...q4, text: 'Name the orange city of Vidarbha.' }
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.question.text, 'Name the orange city of Vidarbha.');
+  const tmp = await addQuestion({ type: 'truefalse', text: 'Temp question?', options: [{ id: 't', text: 'True' }, { id: 'f', text: 'False' }], correctOptionIds: ['t'] });
+  r = await call(`/api/admin/quizzes/${ctx.quizId}/questions/${tmp.id}`, { method: 'DELETE', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  r = await call(`/api/admin/quizzes/${ctx.quizId}/questions/q_missing`, { method: 'DELETE', token: ctx.adminToken });
+  assert.equal(r.status, 404);
+
+  r = await call('/api/admin/quizzes', { token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  const summary = r.json.quizzes.find((q) => q.id === ctx.quizId);
+  assert.equal(summary.questionCount, 5);
+  assert.equal(summary.totalPoints, 5000);
+
+  // second participant
+  ctx.userB = await registerUser({ name: 'Bhavna', surname: 'Patil', tehsil: 'Nagpur Urban', mobile: '9876543211' });
+});
+
+test('live session: join, questions, answers, live leaderboard, final podium and history', async () => {
+  // cannot create live session for missing quiz
+  let r = await call('/api/admin/sessions', { method: 'POST', token: ctx.adminToken, body: { quizId: 'qz_missing' } });
+  assert.equal(r.status, 404);
+
+  r = await call('/api/admin/sessions', { method: 'POST', token: ctx.adminToken, body: { quizId: ctx.quizId } });
+  assert.equal(r.status, 201);
+  ctx.sessionId = r.json.session.id;
+  assert.equal(r.json.session.status, 'lobby');
+  assert.equal(r.json.session.totalQuestions, 5);
+
+  r = await call('/api/admin/sessions', { method: 'POST', token: ctx.adminToken, body: { quizId: ctx.quizId } });
+  assert.equal(r.status, 409);
+
+  r = await call('/api/admin/sessions', { token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.sessions.length, 1);
+  assert.equal(r.json.sessions[0].isCurrent, true);
+
+  // before joining: user sees join phase
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.phase, 'join');
+  assert.equal(r.json.session.title, 'Nagpur Gyan Utsav 2025');
+  assert.equal(r.json.question, null);
+  assert.ok(Array.isArray(r.json.ads));
+
+  r = await call('/api/live/join', { method: 'POST', token: ctx.userA.token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.joinedNow, true);
+  r = await call('/api/live/join', { method: 'POST', token: ctx.userA.token });
+  assert.equal(r.json.joinedNow, false);
+  r = await call('/api/live/join', { method: 'POST', token: ctx.userB.token });
+  assert.equal(r.status, 200);
+
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.phase, 'lobby');
+  assert.equal(r.json.session.participantCount, 2);
+  assert.equal(r.json.my.score, 0);
+
+  // answer before start is rejected
+  r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { selectedOptionIds: ['a'] } });
+  assert.equal(r.status, 409);
+
+  // start: countdown is 0 so Q1 opens immediately
+  const adminSetStart = await call(`/api/admin/sessions/${ctx.sessionId}/start`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(adminSetStart.status, 200);
+  assert.equal(adminSetStart.json.session.status, 'question');
+  assert.equal(adminSetStart.json.session.currentQuestionIndex, 0);
+  assert.deepEqual(adminSetStart.json.session.currentQuestion.correctOptionIds, ['a']);
+
+  // users see question 1 WITHOUT answers
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.phase, 'question');
+  assert.equal(r.json.question.index, 0);
+  assert.equal(r.json.question.text, 'Which river flows through Nagpur?');
+  assert.deepEqual(r.json.question.options.map((o) => o.text), ['Nag River', 'Pench River', 'Godavari River']);
+  assert.equal(r.json.question.correctOptionIds, undefined);
+  assert.equal(r.json.question.timerSeconds, 30);
+  assert.equal(r.json.myAnswer.submitted, false);
+  ctx.q1Id = r.json.question.id;
+
+  // answers
+  r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: ctx.q1Id, selectedOptionIds: ['a'] } });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.submitted, true);
+  assert.ok(r.json.elapsedMs >= 0);
+  r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: ctx.q1Id, selectedOptionIds: ['a'] } });
+  assert.equal(r.status, 409);
+  r = await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: ctx.q1Id } });
+  assert.equal(r.status, 400);
+  r = await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: ctx.q1Id, selectedOptionIds: ['b'] } });
+  assert.equal(r.status, 200);
+
+  r = await call(`/api/admin/sessions/${ctx.sessionId}`, { token: ctx.adminToken });
+  assert.equal(r.json.session.currentQuestion.answeredCount, 2);
+  assert.equal(r.json.session.currentQuestion.totalParticipants, 2);
+  assert.equal(r.json.session.leaderboard.length, 2);
+
+  // reveal -> per-question leaderboard pushed live
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/reveal`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.session.status, 'leaderboard');
+  assert.equal(r.json.session.questionResult.correctCount, 1);
+  assert.equal(r.json.session.questionResult.answeredCount, 2);
+  assert.deepEqual(r.json.session.currentQuestion.correctOptionIds, ['a']);
+
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.phase, 'leaderboard');
+  assert.equal(r.json.myAnswer.correct, true);
+  assert.ok(r.json.myAnswer.points > 0);
+  assert.equal(r.json.my.rank, 1);
+  assert.equal(r.json.leaderboard[0].isMe, true);
+  assert.equal(r.json.leaderboard[1].isMe, false);
+  assert.equal(r.json.podium.length, 0);
+  assert.equal(r.json.questionResult.perQuestionLeaderboard[0].isMe, true);
+  assert.equal(r.json.questionResult.correctOptionIds[0], 'a');
+
+  r = await call('/api/live/state', { token: ctx.userB.token });
+  assert.equal(r.json.my.rank, 2);
+  assert.equal(r.json.myAnswer.correct, false);
+  assert.equal(r.json.myAnswer.points, 0);
+  assert.equal(r.json.leaderboard[0].isMe, false);
+  ctx.scoreA1 = r.json.leaderboard[0].score;
+
+  // Q2 multiple select
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.session.currentQuestionIndex, 1);
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.phase, 'question');
+  assert.equal(r.json.question.type, 'multiple');
+  const q2Id = r.json.question.id;
+  r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q2Id, selectedOptionIds: ['m1', 'm2'] } });
+  assert.equal(r.status, 200);
+  r = await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: q2Id, selectedOptionIds: ['m1', 'm3'] } });
+  assert.equal(r.status, 200);
+
+  // next while open: reveals Q2 and moves to Q3
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.session.currentQuestionIndex, 2);
+  assert.equal(r.json.session.status, 'question');
+
+  // Q3 true/false: only A answers
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  const q3Id = r.json.question.id;
+  r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q3Id, selectedOptionIds: ['f'] } });
+  assert.equal(r.status, 200);
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/reveal`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.session.questionResult.answeredCount, 1);
+  r = await call('/api/live/state', { token: ctx.userB.token });
+  assert.equal(r.json.myAnswer.unanswered, true);
+  assert.equal(r.json.myAnswer.correct, false);
+  assert.equal(r.json.my.answeredCount, 1);
+
+  // Q4 text answer with accepted alternate
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.json.session.currentQuestionIndex, 3);
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.question.type, 'text');
+  const q4Id = r.json.question.id;
+  r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q4Id, textAnswer: 'nagpur' } });
+  assert.equal(r.status, 200);
+  r = await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: q4Id, textAnswer: 'Orange City' } });
+  assert.equal(r.status, 200);
+  r = await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: q4Id, textAnswer: 'Orange City' } });
+  assert.equal(r.status, 409);
+
+  // move to Q5 (image)
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.json.session.currentQuestionIndex, 4);
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.question.type, 'image');
+  assert.equal(r.json.question.mediaUrl, '/uploads/image_demo.png');
+  const q5Id = r.json.question.id;
+  await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q5Id, selectedOptionIds: ['x'] } });
+  await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: q5Id, selectedOptionIds: ['y'] } });
+
+  // next on final question reveals only, keeps leaderboard for host to finish
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.session.status, 'leaderboard');
+  assert.match(r.json.message, /Final question revealed/i);
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.session.status, 'leaderboard');
+
+  // end -> final leaderboard + podium
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/end`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.session.status, 'ended');
+  assert.equal(r.json.session.finalLeaderboard[0].userId, ctx.userA.id);
+
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.phase, 'ended');
+  assert.equal(r.json.session.isActiveLive, false);
+  assert.equal(r.json.podium.length, 2);
+  assert.equal(r.json.podium[0].isMe, true);
+  assert.equal(r.json.my.rank, 1);
+  assert.equal(r.json.my.correctCount, 5);
+  assert.equal(r.json.leaderboard[0].score > ctx.scoreA1, true);
+
+  r = await call('/api/live/state', { token: ctx.userB.token });
+  assert.equal(r.json.my.rank, 2);
+  assert.equal(r.json.podium[0].isMe, false);
+  assert.equal(r.json.my.correctCount, 2);
+
+  // actions after end
+  assert.equal((await call('/api/live/join', { method: 'POST', token: ctx.userA.token })).status, 409);
+  assert.equal((await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { selectedOptionIds: ['x'] } })).status, 409);
+  assert.equal((await call(`/api/admin/sessions/${ctx.sessionId}/reveal`, { method: 'POST', token: ctx.adminToken })).status, 409);
+  assert.equal((await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken })).status, 409);
+  assert.equal((await call(`/api/admin/sessions/${ctx.sessionId}/start`, { method: 'POST', token: ctx.adminToken })).status, 409);
+
+  // history
+  r = await call('/api/me/history', { token: ctx.userA.token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.attempts.length, 1);
+  assert.equal(r.json.attempts[0].sessionId, ctx.sessionId);
+  assert.equal(r.json.attempts[0].rank, 1);
+  assert.equal(r.json.attempts[0].totalQuestions, 5);
+  assert.equal(r.json.stats.quizzesPlayed, 1);
+  assert.equal(r.json.stats.wins, 1);
+  assert.equal(r.json.stats.bestRank, 1);
+  assert.equal(r.json.stats.totalCorrect, 5);
+
+  r = await call(`/api/me/history/${ctx.sessionId}`, { token: ctx.userA.token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.attempt.rank, 1);
+  assert.equal(r.json.questions.length, 5);
+  assert.equal(r.json.questions[0].yourAnswer.correct, true);
+  assert.deepEqual(r.json.questions[0].correctOptionIds, ['a']);
+  assert.equal(r.json.questions[2].yourAnswer.correct, true);
+  assert.equal(r.json.questions[3].yourAnswer.textAnswer, 'nagpur');
+  assert.equal(r.json.leaderboard.find((x) => x.isMe).rank, 1);
+  assert.equal(r.json.podium.length, 2);
+  assert.equal((await call('/api/me/history/s_missing', { token: ctx.userA.token })).status, 404);
+
+  r = await call(`/api/me/history/${ctx.sessionId}`, { token: ctx.userB.token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.questions[2].yourAnswer.unanswered, true);
+  assert.equal(r.json.questions[3].yourAnswer.correct, true);
+  assert.equal(r.json.attempt.rank, 2);
+
+  // admin session detail + answer audit
+  r = await call(`/api/admin/sessions/${ctx.sessionId}`, { token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.answers[ctx.q.q1.id].length, 2);
+  assert.equal(r.json.answers[ctx.q.q1.id].find((a) => a.userId === ctx.userA.id).correct, true);
+  assert.equal(r.json.session.participants.length, 2);
+
+  // CSV export
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/export.csv`, { token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-type'), /text\/csv/);
+  assert.match(r.headers.get('content-disposition'), /njms-leaderboard-/);
+  const lines = r.text.split('\r\n');
+  assert.equal(lines.length, 3);
+  assert.match(lines[0], /"Rank","Name","Surname","Mobile","Tehsil","Score"/);
+  assert.match(lines[1], /"Aaravkumar","Deshmukh","9876543210","Katol"/);
+  assert.equal((await call(`/api/admin/sessions/${ctx.sessionId}/export.csv`)).status, 401);
+
+  // admin users list search / filter
+  r = await call('/api/admin/users?search=bhavna', { token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.users.length, 1);
+  assert.equal(r.json.users[0].name, 'Bhavna');
+  r = await call('/api/admin/users?tehsil=Katol', { token: ctx.adminToken });
+  assert.equal(r.json.users.length, 1);
+  assert.equal(r.json.users[0].wins, 1);
+  assert.equal(r.json.total, 2);
+
+  // config winnersCount
+  r = await call('/api/admin/config', { method: 'PUT', token: ctx.adminToken, body: { winnersCount: 11 } });
+  assert.equal(r.status, 400);
+  r = await call('/api/admin/config', { method: 'PUT', token: ctx.adminToken, body: { winnersCount: 1 } });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.winnersCount, 1);
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.winnersCount, 1);
+  assert.equal(r.json.podium.length, 1);
+  r = await call('/api/admin/config', { method: 'PUT', token: ctx.adminToken, body: { winnersCount: 5 } });
+  assert.equal(r.json.winnersCount, 5);
+
+  // deleting a quiz used by an ended session is allowed; live one blocked earlier
+  r = await call(`/api/admin/quizzes/${ctx.quizId}`, { method: 'DELETE', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  r = await call('/api/admin/quizzes', { token: ctx.adminToken });
+  assert.equal(r.json.quizzes.length, 0);
+});
+
+test('broadcasts, ads with image upload and live public summary', async () => {
+  let r = await call('/api/live/public');
+  assert.equal(r.status, 200);
+  assert.equal(r.json.live, false);
+  assert.equal(r.json.title, 'Nagpur Gyan Utsav 2025');
+
+  // broadcasts
+  r = await call('/api/admin/broadcasts', { method: 'POST', token: ctx.adminToken, body: { message: ' ' } });
+  assert.equal(r.status, 400);
+  r = await call('/api/admin/broadcasts', {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { message: 'Quiz starts in 5 minutes. Best of luck!', type: 'info' }
+  });
+  assert.equal(r.status, 201);
+  ctx.broadcast = r.json.broadcast;
+  r = await call('/api/admin/broadcasts', { token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.broadcasts.length, 1);
+  assert.equal(r.json.broadcasts[0].message, 'Quiz starts in 5 minutes. Best of luck!');
+  assert.equal((await call('/api/admin/broadcasts')).status, 401);
+
+  // ads validation
+  r = await call('/api/admin/ads', { method: 'POST', token: ctx.adminToken, body: { title: 'No image' } });
+  assert.equal(r.status, 400);
+  r = await call('/api/admin/ads', {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { title: 'Bad url', imageUrl: 'javascript:alert(1)' }
+  });
+  assert.equal(r.status, 400);
+  r = await call('/api/admin/ads', {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { title: 'External', imageUrl: 'https://example.com/banner.png', durationSeconds: 5 }
+  });
+  assert.equal(r.status, 201);
+  ctx.externalAd = r.json.ad;
+
+  // upload image
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const fd = new FormData();
+  fd.append('file', new Blob([png], { type: 'image/png' }), 'banner.png');
+  r = await call('/api/admin/upload', { method: 'POST', token: ctx.adminToken, body: fd });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.match(r.json.url, /^\/uploads\/image_[A-Za-z0-9_-]+\.png$/);
+  assert.equal(r.json.kind, 'image');
+  const uploadedUrl = r.json.url;
+
+  const badFd = new FormData();
+  badFd.append('file', new Blob(['hello'], { type: 'text/plain' }), 'note.txt');
+  r = await call('/api/admin/upload', { method: 'POST', token: ctx.adminToken, body: badFd });
+  assert.equal(r.status, 400);
+
+  // uploaded file is served
+  const fileRes = await fetch(base + uploadedUrl);
+  assert.equal(fileRes.status, 200);
+  assert.match(fileRes.headers.get('content-type'), /image\/png/);
+
+  r = await call('/api/admin/ads', {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { title: 'NJMS Banner', imageUrl: uploadedUrl, durationSeconds: 7 }
+  });
+  assert.equal(r.status, 201);
+  ctx.ad = r.json.ad;
+  assert.equal(ctx.ad.durationSeconds, 7);
+
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.ads.length, 2);
+  assert.ok(r.json.ads.some((a) => a.imageUrl === uploadedUrl && a.durationSeconds === 7));
+
+  // deactivate ad
+  r = await call(`/api/admin/ads/${ctx.ad.id}`, { method: 'PUT', token: ctx.adminToken, body: { active: false } });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.ad.active, false);
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.ads.length, 1);
+  assert.equal(r.json.ads[0].id, ctx.externalAd.id);
+
+  // delete ads
+  r = await call(`/api/admin/ads/${ctx.ad.id}`, { method: 'DELETE', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  r = await call(`/api/admin/ads/${ctx.externalAd.id}`, { method: 'DELETE', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.ads.length, 0);
+  assert.equal((await call(`/api/admin/ads/ad_missing`, { method: 'DELETE', token: ctx.adminToken })).status, 404);
+
+  // admin state snapshot
+  r = await call('/api/admin/state', { token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.activeSession.id, ctx.sessionId);
+  assert.equal(r.json.winnersCount, 5);
+  assert.equal(r.json.counts.users, 2);
+});
