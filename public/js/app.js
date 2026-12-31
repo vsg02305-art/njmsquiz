@@ -635,8 +635,10 @@ export function createUserApp(root) {
     const inSession = sum.live;
     const primaryCta = state.token
       ? `<a class="btn btn-primary btn-lg" href="#/play">${inSession ? 'Join the live quiz' : 'Go to live quiz'} ${icons.play}</a>`
-      : `<a class="btn btn-primary btn-lg" href="#/register">Register &amp; play ${icons.play}</a>`;
-    const secondaryCta = `<a class="btn btn-ghost btn-lg" href="#/leaderboard">${icons.trophy}<span>Leaderboard</span></a>`;
+      : `<a class="btn btn-primary btn-lg" href="#/register">${icons.user}<span>Register &amp; play</span></a>`;
+    const secondaryCta = state.token
+      ? `<a class="btn btn-ghost btn-lg" href="#/leaderboard">${icons.trophy}<span>Leaderboard</span></a>`
+      : `<a class="btn btn-ghost btn-lg" href="#/login">${icons.user}<span>Log in</span></a><a class="btn btn-ghost btn-lg" href="#/leaderboard">${icons.trophy}<span>Leaderboard</span></a>`;
 
     const banner = inSession
       ? `<section class="live-banner" data-slot-banner>
