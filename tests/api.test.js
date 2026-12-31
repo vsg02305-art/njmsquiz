@@ -853,7 +853,7 @@ test('database tables persist quizzes, users, live sessions and session backups'
     method: 'POST',
     token: ctx.adminToken,
     body: {
-      type: 'mcq',
+      type: 'single',
       text: 'Which city hosts NJMS Quiz Up?',
       options: [{ id: 'a', text: 'Nagpur' }, { id: 'b', text: 'Mumbai' }],
       correctOptionIds: ['a']
