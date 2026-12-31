@@ -113,11 +113,22 @@ function parseQuizFields(body, existing = null) {
   if (!Number.isFinite(countdownNumber) || countdownNumber < 0 || countdownNumber > 120) {
     throw new ApiError('Pre-quiz countdown must be between 0 and 120 seconds.', 400);
   }
+  const rawSchedule =
+    src.scheduledAt !== undefined ? src.scheduledAt : existing ? existing.scheduledAt : null;
+  let scheduledAt = null;
+  if (rawSchedule !== null && rawSchedule !== undefined && rawSchedule !== '') {
+    const parsed = typeof rawSchedule === 'number' ? rawSchedule : Date.parse(String(rawSchedule));
+    if (!Number.isFinite(parsed)) {
+      throw new ApiError('Upcoming quiz date & time is not valid.', 400);
+    }
+    scheduledAt = Math.round(parsed);
+  }
   return {
     title,
     description,
     defaultTimerSeconds: Math.round(timerNumber),
-    countdownSeconds: Math.round(countdownNumber)
+    countdownSeconds: Math.round(countdownNumber),
+    scheduledAt
   };
 }
 
@@ -711,6 +722,7 @@ export function registerAdminApi(app) {
           description: q.description || '',
           defaultTimerSeconds: q.defaultTimerSeconds,
           countdownSeconds: q.countdownSeconds,
+          scheduledAt: q.scheduledAt || null,
           questionCount: q.questions.length,
           totalPoints: q.questions.reduce((sum, x) => sum + (x.points || 0), 0),
           createdAt: q.createdAt,
@@ -736,6 +748,7 @@ export function registerAdminApi(app) {
       };
       db.quizzes.push(quiz);
       store.markDirty();
+      schedulePush();
       res.status(201).json({ quiz });
     })
   );
@@ -758,6 +771,7 @@ export function registerAdminApi(app) {
       const fields = parseQuizFields(req.body || {}, quiz);
       Object.assign(quiz, fields, { updatedAt: Date.now() });
       store.markDirty();
+      schedulePush();
       res.json({ quiz });
     })
   );

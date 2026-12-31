@@ -173,6 +173,7 @@ export function userLiveState(userId) {
   const base = {
     serverTime: now,
     winnersCount,
+    upcoming: upcomingQuizzes(db),
     ads: serializeAds(db),
     activeAdId: db.config.activeAdId || null,
     adStartedAt: db.config.activeAdStartedAt || null,
@@ -330,18 +331,64 @@ export function userLiveState(userId) {
   };
 }
 
+export function upcomingQuizzes(db = store.db()) {
+  const now = Date.now();
+  return (db.quizzes || [])
+    .filter((q) => Number.isFinite(q.scheduledAt) && q.scheduledAt > now)
+    .sort((a, b) => a.scheduledAt - b.scheduledAt)
+    .slice(0, 6)
+    .map((q) => ({
+      id: q.id,
+      theme: q.title,
+      description: q.description || '',
+      scheduledAt: q.scheduledAt,
+      questionCount: (q.questions || []).length
+    }));
+}
+
 export function publicLiveSummary() {
   const db = store.db();
   const session = currentSession(db);
   const now = Date.now();
-  if (!session) return { live: false, phase: 'idle', serverTime: now };
+  const upcoming = upcomingQuizzes(db);
+  if (!session) return { live: false, phase: 'idle', upcoming, serverTime: now };
+  const isEnded = session.status === 'ended';
+  const board = isEnded && session.finalLeaderboard ? session.finalLeaderboard : buildLeaderboard(session);
+  const leaderboard = (board || []).map((row) => ({
+    rank: row.rank,
+    userId: row.userId,
+    name: row.name,
+    surname: row.surname,
+    tehsil: row.tehsil,
+    score: row.score,
+    correctCount: row.correctCount,
+    answeredCount: row.answeredCount,
+    isMe: false
+  }));
+  const winnersCount = clampInt(db.config.winnersCount, 1, 10, 5);
   return {
-    live: session.status !== 'ended',
-    phase: session.status,
+    live: !isEnded,
+    phase: isEnded ? 'ended' : session.status,
     title: session.title,
+    description: session.description || '',
     participantCount: session.participants.length,
     questionCount: session.questions.length,
     endedAt: session.endedAt || null,
+    joined: false,
+    session: {
+      id: session.id,
+      title: session.title,
+      description: session.description || '',
+      status: session.status,
+      participantCount: session.participants.length,
+      totalQuestions: session.questions.length,
+      currentQuestionIndex: session.currentQuestionIndex,
+      isActiveLive: !isEnded,
+      endedAt: session.endedAt || null
+    },
+    leaderboard,
+    podium: isEnded ? leaderboard.slice(0, winnersCount) : [],
+    upcoming,
     serverTime: now
   };
 }
