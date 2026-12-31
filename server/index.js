@@ -30,31 +30,6 @@ export function createApp() {
   app.disable('x-powered-by');
 
   app.use((req, res, next) => {
-    const url = req.originalUrl || '';
-    const lower = url.toLowerCase();
-    if (req.method === 'GET' && (lower.startsWith('/healthz') || url === '/' || url.startsWith('/?'))) {
-      const h = req.headers || {};
-      const picked = {};
-      for (const k of [
-        'host',
-        'user-agent',
-        'x-forwarded-uri',
-        'x-original-uri',
-        'x-original-url',
-        'x-rewrite-url',
-        'x-forwarded-prefix',
-        'x-forwarded-host',
-        'x-request-uri',
-        'forwarded'
-      ]) {
-        if (h[k] !== undefined) picked[k] = String(h[k]).slice(0, 120);
-      }
-      console.log('[njms-quiz][trace]', JSON.stringify({ url, path: req.path, picked, headerNames: Object.keys(h).sort() }));
-    }
-    next();
-  });
-
-  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
