@@ -307,3 +307,16 @@ body {
   .q-card .submit-row:has([data-submit]) .btn { width: 100%; min-width: 0; }
   .q-card .submit-row:has([data-submit]) .muted.small { text-align: center; }
 }
+
+/* Timeline & background music panels (host console) + participant video segment */
+.tl-panel { margin-top: 16px; }
+.tl-list { display: flex; flex-direction: column; gap: 8px; }
+.tl-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line, rgba(255,255,255,0.14)); border-radius: 10px; background: rgba(255,255,255,0.04); }
+.tl-row.tl-now { border-color: #a855f7; box-shadow: 0 0 0 1px #a855f7; }
+.tl-num { width: 26px; height: 26px; flex: 0 0 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.78rem; background: rgba(168,85,247,0.25); }
+.tl-info { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.tl-info strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-actions { display: flex; align-items: center; gap: 4px; }
+.tl-panel .field-label { font-weight: 600; font-size: 0.82rem; margin-bottom: 6px; }
+.tl-panel .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.q-media.tl-video video { width: 100%; max-height: 420px; background: #000; border-radius: 12px; }

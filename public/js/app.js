@@ -190,6 +190,7 @@ export function createUserApp(root) {
     startPublicPoll();
   }
   function doLogout(expired) {
+    stopBackgroundMusic();
     localLogout();
     toast(expired ? 'Your session expired. Please log in again.' : 'You have been signed out.', expired ? 'warning' : 'info');
     go('/');
@@ -228,9 +229,52 @@ export function createUserApp(root) {
       return null;
     }
   }
+  let musicEl = null;
+  let musicUrl = '';
+  let musicOn = false;
+  function stopBackgroundMusic() {
+    musicOn = false;
+    if (musicEl) { try { musicEl.pause(); } catch { /* ignore */ } }
+  }
+  function syncBackgroundMusic() {
+    const live = state.live;
+    const s = live && live.session;
+    const m = s && s.backgroundMusic;
+    const active = Boolean(state.token && m && m.url && m.playing && live.phase !== 'idle' && live.phase !== 'ended');
+    if (!active) { stopBackgroundMusic(); return; }
+    musicOn = true;
+    if (!musicEl) {
+      musicEl = document.createElement('audio');
+      musicEl.id = 'njmsBackgroundMusic';
+      musicEl.preload = 'auto';
+      musicEl.style.display = 'none';
+      document.body.appendChild(musicEl);
+    }
+    musicEl.volume = Math.max(0, Math.min(1, Number(m.volume ?? 0.35)));
+    musicEl.loop = m.loop !== false;
+    if (musicUrl !== m.url) {
+      musicUrl = m.url;
+      musicEl.src = m.url;
+    }
+    if (musicEl.paused) {
+      const p = musicEl.play();
+      if (p && typeof p.catch === 'function') p.catch(() => { /* resumed on next tap */ });
+    }
+  }
+  function unlockBackgroundMusic() {
+    if (!musicOn || !musicEl || !musicEl.paused) return;
+    const p = musicEl.play();
+    if (p && typeof p.catch === 'function') p.catch(() => { /* ignore */ });
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('pointerdown', unlockBackgroundMusic, { passive: true });
+    document.addEventListener('keydown', unlockBackgroundMusic);
+  }
+
   function applyLive(next) {
     if (!next || state.destroyed) return;
     state.live = next;
+    syncBackgroundMusic();
     applyBrandLogo();
     state.offset = (Number(next.serverTime) || Date.now()) - Date.now();
     if (Array.isArray(next.notifications)) applyNotifications({ notifications: next.notifications, serverTime: next.serverTime });
@@ -313,6 +357,10 @@ export function createUserApp(root) {
     if (resend) updateResend(resend);
     const exp = v.querySelector('[data-otp-expiry]');
     if (exp) updateOtpExpiry(exp);
+    const vleft = v.querySelector('[data-video-left]');
+    if (vleft && state.live && state.live.phase === 'video' && state.live.session && state.live.session.phaseEndsAt) {
+      vleft.textContent = `${Math.max(0, Math.ceil((state.live.session.phaseEndsAt - now()) / 1000))}s`;
+    }
     updateAdSlot();
     updateAdRails();
     updateNotificationTimers();
@@ -1047,6 +1095,8 @@ export function createUserApp(root) {
     if (live.phase === 'join') return `join|${s.id}|${s.participantCount}|${s.onlineCount}|${s.status}`;
     if (live.phase === 'lobby') return `lobby|${s.id}|${s.participantCount}|${s.onlineCount}|${s.totalQuestions}`;
     if (live.phase === 'countdown') return `cd|${s.id}|${s.phaseEndsAt}|${s.participantCount}`;
+    if (live.phase === 'video') return `video|${s.id}|${s.currentTimelineIndex ?? -1}|${s.phaseEndsAt || 0}|${(s.currentTimelineSegment || {}).url || ''}`;
+    if (live.phase === 'stopped') return `stop|${s.id}|${s.stoppedAt || 0}`;
     if (live.phase === 'question') return `q|${s.id}|${s.currentQuestionIndex}|${live.question ? live.question.id : ''}|${live.myAnswerSubmitted ? 1 : 0}`;
     if (live.phase === 'leaderboard') {
       const qr = live.questionResult || {};
@@ -1171,6 +1221,23 @@ export function createUserApp(root) {
       </div>`);
       const cd = view().querySelector('[data-countdown-big]');
       if (cd) updateCountdown(cd);
+      return;
+    }
+
+    if (live.phase === 'video') {
+      renderVideoPhase(live, key, head);
+      return;
+    }
+
+    if (live.phase === 'stopped') {
+      setView(`<div data-play-key="${esc(key)}">${head}
+        <div class="card elevated mt-16 center">
+          <div class="eyebrow">Quiz paused</div>
+          <div class="bold" style="font-size:1.25rem">The host has paused the quiz</div>
+          <div class="muted mt-8">Sit tight — the screen will continue automatically when the quiz resumes.</div>
+        </div>
+        ${adSlotHtml(live.ads)}
+      </div>`);
       return;
     }
 
@@ -1307,6 +1374,39 @@ export function createUserApp(root) {
     };
     submit.addEventListener('click', doSubmit);
     tick();
+  }
+
+  function renderVideoPhase(live, key, head) {
+    const s = live.session;
+    const seg = s.currentTimelineSegment || {};
+    const remaining = s.phaseEndsAt ? Math.max(0, Math.ceil((s.phaseEndsAt - now()) / 1000)) : (seg.durationSeconds || 0);
+    setView(`<div data-play-key="${esc(key)}">${head}
+      <div class="card elevated mt-16">
+        <div class="card-head"><div class="card-title">${icons.play}<span>${esc(seg.title || 'Video segment')}</span></div>
+          <span class="pill pill-violet">Video segment</span></div>
+        <div class="q-media tl-video"><video src="${esc(seg.url || '')}" autoplay playsinline controls preload="auto"></video></div>
+        <div class="center mt-8"><button class="btn btn-ghost btn-sm" type="button" data-video-tap style="display:none">Tap for sound</button></div>
+        <div class="quiz-progress-wrap mt-16">
+          <div class="quiz-progress-label"><span>Quiz continues in</span><span data-video-left>${remaining}s</span></div>
+          <div class="quiz-progress"><div class="quiz-progress-fill" style="width:100%"></div></div>
+        </div>
+        <div class="hint">Watch the clip — the quiz continues automatically when the segment ends.</div>
+      </div>
+      ${adSlotHtml(live.ads)}
+    </div>`);
+    const v = view().querySelector('video');
+    const tap = view().querySelector('[data-video-tap]');
+    if (v) {
+      v.play().catch(() => {
+        v.muted = true;
+        v.play().catch(() => { /* ignore */ });
+        if (tap) tap.style.display = '';
+      });
+    }
+    if (tap) tap.addEventListener('click', () => {
+      if (v) { v.muted = false; v.play().catch(() => { /* ignore */ }); }
+      tap.style.display = 'none';
+    });
   }
 
   function renderLeaderboardPhase(live, key, head) {

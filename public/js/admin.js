@@ -221,8 +221,12 @@ export function createAdminApp(root) {
   function liveKey() {
     const s = state.live?.activeSession;
     if (!s) return 'none';
+    const music = s.backgroundMusic || {};
     return [s.id, s.status, s.currentQuestionIndex, s.participantCount, s.onlineCount,
-      s.answeredCount, s.phaseEndsAt || 0, s.phaseStartedAt || 0, s.videoUrl || ''].join('|');
+      s.answeredCount, s.phaseEndsAt || 0, s.phaseStartedAt || 0, s.videoUrl || '',
+      s.currentTimelineIndex ?? -1, (s.timeline || []).length,
+      s.stoppedAt || 0, (s.timeline || []).map((seg) => `${seg.type}:${seg.id || ''}:${seg.url || ''}:${seg.title || ''}:${seg.durationSeconds || 0}`).join(','),
+      `${music.playing ? 1 : 0}|${music.url || ''}|${music.title || ''}|${music.volume ?? ''}|${music.loop === false ? 0 : 1}`].join('|');
   }
 
   function applyLive(data) {
@@ -266,6 +270,10 @@ export function createAdminApp(root) {
     const pill = root.querySelector('[data-countdown-pill]');
     if (pill && s && s.phaseEndsAt) {
       pill.textContent = `${Math.max(0, Math.ceil((s.phaseEndsAt - now) / 1000))}s left`;
+    }
+    const segClock = root.querySelector('[data-seg-clock]');
+    if (segClock && s && s.status === 'video' && s.phaseEndsAt) {
+      segClock.textContent = `${Math.max(0, Math.ceil((s.phaseEndsAt - now) / 1000))}s`;
     }
     const bar = root.querySelector('[data-timerbar]');
     if (bar && s && s.status === 'question' && s.phaseEndsAt) {
@@ -726,12 +734,122 @@ export function createAdminApp(root) {
     </section>`;
   }
 
+  function timelineItemsFor(s) {
+    const draft = state.timelineDraft;
+    if (!draft || draft.sessionId !== s.id || !draft.dirty) {
+      const next = { sessionId: s.id, items: (s.timeline || []).map((seg) => ({ ...seg })), dirty: false };
+      state.timelineDraft = next;
+      return next;
+    }
+    return draft;
+  }
+
+  function musicDraftFor(s) {
+    const m = s.backgroundMusic || {};
+    return {
+      url: m.url || '',
+      title: m.title || 'Background music',
+      volume: m.volume ?? 0.35,
+      loop: m.loop !== false,
+      playing: Boolean(m.playing)
+    };
+  }
+
+  function timelinePanelHtml(s) {
+    const editable = s.status === 'lobby' || s.status === 'stopped';
+    const draft = timelineItemsFor(s);
+    const items = draft.items;
+    const questions = s.questions || [];
+    const used = new Set(items.filter((it) => it.type === 'question').map((it) => it.questionId));
+    const available = questions.filter((q) => !used.has(q.id));
+    const curIdx = s.currentTimelineIndex ?? -1;
+    const rows = items.length
+      ? items.map((it, i) => {
+          const isNow = s.status === 'video' && i === curIdx;
+          const meta = it.type === 'video'
+            ? `Video segment · ${fmtNum(it.durationSeconds || 15)}s`
+            : 'Quiz question';
+          return `<div class="tl-row${isNow ? ' tl-now' : ''}">
+            <span class="tl-num">${fmtNum(i + 1)}</span>
+            <div class="tl-info"><strong>${esc(it.title || meta)}</strong><span class="muted small">${meta}</span></div>
+            ${editable ? `<div class="tl-actions">
+              <button class="icon-btn" type="button" data-tl-up="${i}" ${i === 0 ? 'disabled' : ''} title="Move up" aria-label="Move up">↑</button>
+              <button class="icon-btn" type="button" data-tl-down="${i}" ${i === items.length - 1 ? 'disabled' : ''} title="Move down" aria-label="Move down">↓</button>
+              <button class="icon-btn" type="button" data-tl-remove="${i}" title="Remove" aria-label="Remove">✕</button>
+            </div>` : ''}
+          </div>`;
+        }).join('')
+      : '<div class="muted small">No timeline segments yet. Add a video segment or a quiz question to build the run order.</div>';
+    const qOptions = available.map((q) => `<option value="${esc(q.id)}">${fmtNum((q.index ?? 0) + 1)}. ${esc(String(q.text || 'Question').slice(0, 70))}</option>`).join('');
+    return `<section class="card tl-panel">
+      <div class="card-head"><h3 class="card-title">${icons.live} Timeline</h3>
+        <span class="pill ${draft.dirty ? 'pill-warn' : 'pill-idle'}">${draft.dirty ? 'Unsaved changes' : `${fmtNum(items.length)} segments`}</span></div>
+      <div class="tl-list">${rows}</div>
+      ${editable ? `
+        <form id="tlAddVideoForm" class="form mt-16" novalidate>
+          <div class="field-label">Add video segment</div>
+          <div class="row">
+            <input class="input grow" name="tlVideoTitle" maxlength="120" placeholder="Segment title (e.g. Intro clip)" />
+            <input class="input" name="tlVideoDuration" type="number" min="3" max="600" value="15" style="max-width:110px" title="Duration in seconds" />
+          </div>
+          <div class="row">
+            <input class="input grow" name="tlVideoUrl" placeholder="https://… video URL or upload" />
+            <label class="btn btn-ghost"><span>${icons.upload} Upload</span><input type="file" name="tlVideoFile" accept="video/*" hidden /></label>
+            <button class="btn btn-primary" type="submit">Add video</button>
+          </div>
+        </form>
+        <div class="form mt-12">
+          <div class="field-label">Add quiz question</div>
+          <div class="row">
+            <select class="input grow" data-tl-question ${available.length ? '' : 'disabled'}>
+              ${qOptions || '<option value="">All questions are already on the timeline</option>'}
+            </select>
+            <button class="btn btn-ghost" type="button" data-tl-add-question ${available.length ? '' : 'disabled'}>Add question</button>
+          </div>
+        </div>
+        <div class="row mt-12">
+          <button class="btn btn-primary" type="button" data-tl-save ${draft.dirty ? '' : 'disabled'}>${icons.check}<span>Save timeline</span></button>
+          <button class="btn btn-ghost" type="button" data-tl-revert ${draft.dirty ? '' : 'disabled'}>Revert</button>
+        </div>
+        <div class="hint">Stop the quiz before editing the timeline. Video segments run for their timer, quiz questions wait for answers as usual.</div>`
+      : '<div class="hint">The timeline is locked while the quiz is running. Stop the quiz in the stage area to edit the run order.</div>'}
+    </section>`;
+  }
+
+  function musicPanelHtml(s) {
+    const d = musicDraftFor(s);
+    return `<section class="card tl-panel">
+      <div class="card-head"><h3 class="card-title">${icons.play} Background music</h3>
+        <span class="pill ${d.playing ? 'pill-live' : 'pill-idle'}">${d.playing ? 'Playing' : 'Off'}</span></div>
+      <form id="musicForm" class="form" novalidate>
+        <label class="field"><span>Title</span><input class="input" name="musicTitle" maxlength="120" value="${esc(d.title)}" /></label>
+        <div class="field"><span>Audio file <span class="faint">(URL or upload)</span></span>
+          <div class="row">
+            <input class="input grow" name="musicUrl" value="${esc(d.url)}" placeholder="https://… or upload an audio file" />
+            <label class="btn btn-ghost"><span>${icons.upload} Upload</span><input type="file" name="musicFile" accept="audio/*" hidden /></label>
+          </div>
+        </div>
+        <div class="grid grid-2">
+          <label class="field"><span>Volume</span><input class="input" name="musicVolume" type="range" min="0" max="1" step="0.05" value="${esc(d.volume)}" /></label>
+          <div class="field"><span>Options</span><label class="opt-row-key"><input type="checkbox" name="musicLoop" ${d.loop ? 'checked' : ''} /><span>Loop while quiz runs</span></label></div>
+        </div>
+        <div class="row">
+          <button class="btn ${d.playing ? 'btn-warn' : 'btn-primary'}" type="button" data-music-toggle>${icons.play}<span>${d.playing ? 'Stop music' : 'Start music'}</span></button>
+          <button class="btn btn-ghost" type="submit">${icons.check}<span>Save music</span></button>
+        </div>
+      </form>
+      <div class="hint">Participants hear this in a loop synced to the host (browsers may need one tap on the screen to allow audio). Starting the quiz automatically starts saved music; stopping or ending the quiz stops it.</div>
+    </section>`;
+  }
+
   function renderLiveConsole(el, s) {
     const q = s.currentQuestion;
     const ps = s.participants || [];
     let main;
     if (s.status === 'lobby') main = lobbyStageHtml(s);
     else if (s.status === 'countdown') main = countdownStageHtml(s);
+    else if (s.status === 'video') main = videoStageHtml(s);
+    else if (s.status === 'stopped') main = stoppedStageHtml(s);
     else if (s.status === 'question') main = questionStageHtml(s, q);
     else main = leaderboardStageHtml(s, q);
     el.innerHTML = `
@@ -746,8 +864,10 @@ export function createAdminApp(root) {
           </div>
           ${ps.length > 80 ? `<div class="hint">Showing the first 80 of ${fmtNum(ps.length)} participants.</div>` : ''}
         </section>
+        ${musicPanelHtml(s)}
       </aside>
-    </div>`;
+    </div>
+    ${timelinePanelHtml(s)}`;
     el.querySelectorAll('[data-act]').forEach((btn) => btn.addEventListener('click', () => onConsoleAction(btn, s)));
     const vf = el.querySelector('#lobbyVideoForm');
     if (vf) vf.addEventListener('submit', (e) => {
@@ -767,6 +887,148 @@ export function createAdminApp(root) {
         } catch (err) { toast(err?.message || 'Could not save the video.', 'danger'); }
       });
     });
+
+    const draft = timelineItemsFor(s);
+    const rerender = () => { state.lastLiveKey = liveKey(); paintView(); };
+    el.querySelectorAll('[data-tl-up]').forEach((b) => b.addEventListener('click', () => {
+      const i = Number(b.dataset.tlUp);
+      if (i > 0 && i < draft.items.length) {
+        const [it] = draft.items.splice(i, 1);
+        draft.items.splice(i - 1, 0, it);
+        draft.dirty = true;
+        rerender();
+      }
+    }));
+    el.querySelectorAll('[data-tl-down]').forEach((b) => b.addEventListener('click', () => {
+      const i = Number(b.dataset.tlDown);
+      if (i >= 0 && i < draft.items.length - 1) {
+        const [it] = draft.items.splice(i, 1);
+        draft.items.splice(i + 1, 0, it);
+        draft.dirty = true;
+        rerender();
+      }
+    }));
+    el.querySelectorAll('[data-tl-remove]').forEach((b) => b.addEventListener('click', () => {
+      const i = Number(b.dataset.tlRemove);
+      if (i >= 0 && i < draft.items.length) {
+        draft.items.splice(i, 1);
+        draft.dirty = true;
+        rerender();
+      }
+    }));
+    const addQBtn = el.querySelector('[data-tl-add-question]');
+    if (addQBtn) addQBtn.addEventListener('click', () => {
+      const sel = el.querySelector('[data-tl-question]');
+      const qid = sel ? sel.value : '';
+      const qq = (s.questions || []).find((x) => x.id === qid);
+      if (!qq) return;
+      draft.items.push({ id: `seg_q_${qq.id}`, type: 'question', questionId: qq.id, title: qq.text || 'Quiz question', durationSeconds: null });
+      draft.dirty = true;
+      rerender();
+    });
+    const addVideoForm = el.querySelector('#tlAddVideoForm');
+    if (addVideoForm) {
+      const vFile = addVideoForm.querySelector('[name=tlVideoFile]');
+      vFile.addEventListener('change', () => {
+        const file = vFile.files && vFile.files[0];
+        if (!file) return;
+        const submit = addVideoForm.querySelector('button[type=submit]');
+        withBusy(submit, async () => {
+          try {
+            const res = await adm.upload(file);
+            addVideoForm.tlVideoUrl.value = (res && res.url) || '';
+            toast('Video uploaded.', 'success');
+          } catch (err) { vFile.value = ''; toast(err?.message || 'Upload failed.', 'danger'); }
+        });
+      });
+      addVideoForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const url = addVideoForm.tlVideoUrl.value.trim();
+        if (!url) { toast('Upload a video or paste a direct video URL first.', 'warning'); return; }
+        const dur = Math.max(3, Math.min(600, Number(addVideoForm.tlVideoDuration.value) || 15));
+        draft.items.push({
+          id: `seg_v_${Date.now().toString(36)}`,
+          type: 'video',
+          title: addVideoForm.tlVideoTitle.value.trim() || 'Video segment',
+          url,
+          durationSeconds: dur
+        });
+        draft.dirty = true;
+        rerender();
+      });
+    }
+    const saveTl = el.querySelector('[data-tl-save]');
+    if (saveTl) saveTl.addEventListener('click', () => {
+      withBusy(saveTl, async () => {
+        try {
+          const items = draft.items.map((it) => it.type === 'video'
+            ? { id: it.id, type: 'video', title: it.title, url: it.url, durationSeconds: it.durationSeconds }
+            : { type: 'question', questionId: it.questionId });
+          const d = await adm.put(`/api/admin/sessions/${encodeURIComponent(s.id)}/timeline`, { items });
+          if (d.session && state.live) state.live = { ...state.live, activeSession: d.session };
+          state.timelineDraft = null;
+          state.lastLiveKey = liveKey();
+          toast('Timeline saved.', 'success');
+          paintView();
+          refreshLive();
+        } catch (err) { toast(err?.message || 'Could not save the timeline.', 'danger'); }
+      });
+    });
+    const revertTl = el.querySelector('[data-tl-revert]');
+    if (revertTl) revertTl.addEventListener('click', () => {
+      state.timelineDraft = null;
+      rerender();
+    });
+
+    const musicForm = el.querySelector('#musicForm');
+    if (musicForm) {
+      const mFile = musicForm.querySelector('[name=musicFile]');
+      mFile.addEventListener('change', () => {
+        const file = mFile.files && mFile.files[0];
+        if (!file) return;
+        const saveBtn = musicForm.querySelector('button[type=submit]');
+        withBusy(saveBtn, async () => {
+          try {
+            const res = await adm.upload(file);
+            musicForm.musicUrl.value = (res && res.url) || '';
+            toast('Music uploaded — press Save music to store it.', 'success');
+          } catch (err) { mFile.value = ''; toast(err?.message || 'Upload failed.', 'danger'); }
+        });
+      });
+      const readMusic = (playingOverride) => {
+        const cur = musicDraftFor(s);
+        return {
+          url: musicForm.musicUrl.value.trim(),
+          title: musicForm.musicTitle.value.trim() || 'Background music',
+          volume: Math.max(0, Math.min(1, Number(musicForm.musicVolume.value))),
+          loop: Boolean(musicForm.musicLoop.checked),
+          playing: playingOverride !== undefined ? Boolean(playingOverride) : cur.playing
+        };
+      };
+      const sendMusic = (payload, btn, okMessage) => {
+        if (payload.playing && !payload.url) { toast('Upload or paste a background music file first.', 'warning'); return; }
+        withBusy(btn, async () => {
+          try {
+            const d = await adm.put(`/api/admin/sessions/${encodeURIComponent(s.id)}/music`, payload);
+            if (d.session && state.live) state.live = { ...state.live, activeSession: d.session };
+            state.lastLiveKey = liveKey();
+            toast(okMessage, 'success');
+            paintView();
+            refreshLive();
+          } catch (err) { toast(err?.message || 'Could not update music.', 'danger'); }
+        });
+      };
+      const toggleBtn = musicForm.querySelector('[data-music-toggle]');
+      toggleBtn.addEventListener('click', () => {
+        const playing = !musicDraftFor(s).playing;
+        sendMusic(readMusic(playing), toggleBtn, playing ? 'Background music started.' : 'Background music stopped.');
+      });
+      musicForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        sendMusic(readMusic(), musicForm.querySelector('button[type=submit]'), 'Background music saved.');
+      });
+    }
+
     tickClock();
   }
 
