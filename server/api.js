@@ -196,6 +196,10 @@ function otpResponse(otp, sms) {
 }
 
 export function registerApi(app) {
+  app.get('/api/health', (req, res) => {
+    res.json({ ok: true, app: 'NJMS Quiz Up', uptimeSeconds: Math.round(process.uptime()) });
+  });
+
   app.get('/api/meta', (req, res) => {
     const creds = adminCredentials();
     pruneOtps();

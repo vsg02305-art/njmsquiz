@@ -66,6 +66,12 @@ async function loginAdmin() {
 const ctx = {};
 
 test('meta, participant registration, OTP verify, login and profile', async () => {
+  const health = await call('/api/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.json.ok, true);
+  assert.equal(health.json.app, 'NJMS Quiz Up');
+  assert.equal(typeof health.json.uptimeSeconds, 'number');
+
   const meta = await call('/api/meta');
   assert.equal(meta.status, 200);
   assert.equal(meta.json.demoOtp, true);
