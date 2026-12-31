@@ -9,10 +9,10 @@ import {
 
 const OTP_KEY = 'njms.otp.pending';
 const FEATURES = [
-  { ico: 'bolt', title: 'Live, timed questions', text: 'Every question has its own countdown. Faster correct answers earn more points.' },
-  { ico: 'trophy', title: 'Instant leaderboard', text: 'After each question the live leaderboard updates for everyone on the portal.' },
-  { ico: 'list', title: 'Six question formats', text: 'Single choice, multiple select, true / false, photo, video and typed answers.' },
-  { ico: 'history', title: 'History & profile', text: 'Review every quiz you played, your rank, score and each answer.' }
+  { ico: 'bolt', tone: 'lime', title: 'Live, timed questions', text: 'Every question has its own countdown. Faster correct answers earn more points.' },
+  { ico: 'trophy', tone: 'amber', title: 'Instant leaderboard', text: 'After each question the live leaderboard updates for everyone on the portal.' },
+  { ico: 'list', tone: 'violet', title: 'Six question formats', text: 'Single choice, multiple select, true / false, photo, video and typed answers.' },
+  { ico: 'history', tone: 'teal', title: 'History & profile', text: 'Review every quiz you played, your rank, score and each answer.' }
 ];
 
 function readPendingOtp() {
@@ -675,14 +675,20 @@ export function createUserApp(root) {
       </section>
       ${banner}
       ${upcomingPanelHtml(upcoming)}
-      <section class="mt-24">
-        <div class="eyebrow">Why players love it</div>
-        <div class="grid grid-4 mt-8" style="margin-top:12px">
-          ${FEATURES.map((f) => `<div class="feature">
-            <div class="feature-ico">${icons[f.ico] || icons.bolt}</div>
+      <section class="features-section mt-24">
+        <div class="features-head">
+          <div>
+            <div class="eyebrow">Why players love it</div>
+            <h2 class="section-title">Fast, friendly live play</h2>
+          </div>
+          <p class="features-lead">Simple on every phone. Exciting on the big screen.</p>
+        </div>
+        <div class="feature-grid">
+          ${FEATURES.map((f, i) => `<article class="feature-card tone-${f.tone || 'lime'}">
+            <div class="feature-top"><span class="feature-ico">${icons[f.ico] || icons.bolt}</span><span class="feature-num">0${i + 1}</span></div>
             <div class="feature-title">${esc(f.title)}</div>
-            <div class="feature-text">${esc(f.text)}</div>
-          </div>`).join('')}
+            <p class="feature-text">${esc(f.text)}</p>
+          </article>`).join('')}
         </div>
       </section>
       <section class="mt-24">
@@ -1064,14 +1070,29 @@ export function createUserApp(root) {
     }
 
     const s = live.session;
+    const totalQ = Math.max(1, Number(s.totalQuestions) || 0);
+    const currentNo = live.phase === 'ended'
+      ? totalQ
+      : Math.min(totalQ, Math.max(1, Number((live.question && live.question.index != null ? live.question.index : s.currentQuestionIndex) || 0) + 1));
+    const progressPct = live.phase === 'ended' ? 100 : ['question', 'leaderboard'].includes(live.phase) ? Math.round((Math.max(0, currentNo - 1) / totalQ) * 100) : 0;
+    const phaseText = live.phase === 'ended' ? 'Quiz finished' : ['question', 'leaderboard'].includes(live.phase) ? `Question ${fmtNum(currentNo + (live.phase === 'leaderboard' ? 0 : 1))} of ${fmtNum(totalQ)}` : 'Waiting for the host';
     const head = `
-      <div class="quiz-top between">
-        <div>
-          <div class="eyebrow">Live quiz</div>
-          <div class="quiz-title">${esc(s.title)}</div>
-          <div class="quiz-meta muted small">${esc(s.description || '')}</div>
+      <div class="quiz-stage-bar">
+        <div class="quiz-top between">
+          <div class="quiz-house">
+            <div class="quiz-kicker"><span class="quiz-show-mark">${icons.live}<span>NJMS QUIZ UP</span></span>${phasePill(live.phase)}</div>
+            <div class="quiz-title">${esc(s.title)}</div>
+            <div class="quiz-meta muted small">${esc(s.description || '') || `${fmtNum(s.totalQuestions || 0)} questions · Live now`}</div>
+          </div>
+          <div class="quiz-scoreboard">
+            ${live.my ? `<span class="pill pill-score">${icons.trophy}<span>${fmtNum(live.my.score)} pts</span></span><span class="pill">Rank #${live.my.rank != null ? fmtNum(live.my.rank) : '—'}</span>` : '<span class="pill pill-live"><span class="online-dot"></span>LIVE</span>'}
+            <span class="pill">${fmtNum(s.participantCount || 0)} players</span>
+          </div>
         </div>
-        <div class="row gap-8">${phasePill(live.phase)}${live.my ? `<span class="pill">${icons.trophy}<span>${fmtNum(live.my.score)} pts</span></span><span class="pill">Rank #${live.my.rank != null ? fmtNum(live.my.rank) : '—'}</span>` : ''}</div>
+        <div class="quiz-progress-wrap">
+          <div class="quiz-progress-label"><span>${phaseText}</span><span>${progressPct}%</span></div>
+          <div class="quiz-progress"><div class="quiz-progress-fill" style="width:${progressPct}%"></div></div>
+        </div>
       </div>`;
 
     if (live.phase === 'join') {
@@ -1201,7 +1222,10 @@ export function createUserApp(root) {
 
     setView(`<div data-play-key="${esc(key)}">${head}
       <div class="card q-card elevated mt-16">
-        <div class="timer-row"><span class="row gap-6">${icons.clock}<span>Time left</span></span><span class="timer-seconds" data-timer-text>${esc(String(q.timerSeconds || 15))}s</span></div>
+        <div class="q-timer-head">
+          <span class="q-round-badge">${icons.bolt}<span>${isMulti ? 'Multiple answers' : isText ? 'Typed answer' : 'Pick one answer'}</span></span>
+          <div class="timer-row"><span class="row gap-6 timer-label">${icons.clock}<span>Time left</span></span><span class="timer-seconds" data-timer-text>${esc(String(q.timerSeconds || 15))}s</span></div>
+        </div>
         <div class="timer-track"><div class="timer-fill" data-timer-fill style="width:100%"></div></div>
         <div class="q-head mt-16">
           <span class="q-index">Question ${fmtNum(q.index + 1)} of ${fmtNum(q.total)}</span>
