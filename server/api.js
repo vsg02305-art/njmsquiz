@@ -1,4 +1,4 @@
-import { store } from './store.js';
+import { store, newId } from './store.js';
 import {
   TEHSILS,
   OTP_TTL_SECONDS,

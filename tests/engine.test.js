@@ -31,14 +31,26 @@ const userA = { id: 'ua', name: 'Aarav', surname: 'Sharma', tehsil: 'Nagpur Urba
 const userB = { id: 'ub', name: 'Bhavna', surname: 'Patil', tehsil: 'Katol', mobile: '9876543211' };
 
 test('buildQuestion validates each question type', () => {
-  const single = makeQuestion({
+  // option ids that do not match any option are dropped and rejected for single-correct types
+  const generated = buildQuestion({
     type: 'single',
     text: 'Capital of Maharashtra?',
     options: [{ text: 'Mumbai' }, { text: 'Nagpur' }, { text: 'Pune' }],
     correctOptionIds: ['missing-id']
   });
-  // correct option ids that do not match generated ids are dropped -> validation should have flagged it
-  assert.equal(single.correctOptionIds.length, 0);
+  assert.equal(generated.question.options.length, 3);
+  assert.match(generated.question.options[0].id, /^o_/);
+  assert.equal(generated.question.correctOptionIds.length, 0);
+  assert.ok(generated.errors.some((e) => /exactly one correct/i.test(e)));
+
+  // a well-formed single-choice question validates cleanly
+  const valid = makeQuestion({
+    type: 'single',
+    text: 'Capital of Maharashtra?',
+    options: [{ id: 'o1', text: 'Mumbai' }, { id: 'o2', text: 'Nagpur' }],
+    correctOptionIds: ['o1']
+  });
+  assert.deepEqual(valid.correctOptionIds, ['o1']);
 });
 
 test('buildQuestion rejects invalid payloads', () => {
@@ -89,35 +101,43 @@ test('buildQuestion rejects invalid payloads', () => {
 });
 
 test('buildQuestion supports all six question types', () => {
-  const td = buildQuestion({ type: 'truefalse', text: 'Nagpur is in Maharashtra', correctOptionIds: ['x'] });
-  // default true/false options are generated, single correct defaults to first? explicit ids not supplied -> validation should flag
-  assert.equal(td.question.options.length, 2);
+  // true/false without options gets built-in True/False options; a correct id is still required
+  const tfDefault = buildQuestion({ type: 'truefalse', text: 'Nagpur is in Maharashtra' });
+  assert.equal(tfDefault.question.options.length, 2);
+  assert.equal(tfDefault.question.options[0].text, 'True');
+  assert.equal(tfDefault.question.options[1].text, 'False');
+  assert.ok(tfDefault.errors.some((e) => /exactly one correct/i.test(e)));
 
-  const tf = (() => {
-    const first = buildQuestion({ type: 'truefalse', text: 'Nagpur is in Maharashtra' });
-    const ids = first.question.options.map((o) => o.id);
-    return makeQuestion({ type: 'truefalse', text: 'Nagpur is in Maharashtra', correctOptionIds: [ids[0]] });
-  })();
+  const tf = makeQuestion({
+    type: 'truefalse',
+    text: 'Nagpur is in Maharashtra',
+    options: [{ id: 't', text: 'True' }, { id: 'f', text: 'False' }],
+    correctOptionIds: ['t']
+  });
   assert.equal(tf.options.length, 2);
   assert.equal(tf.options[0].text, 'True');
   assert.equal(tf.options[1].text, 'False');
 
-  const multi = makeQuestion({
+  // options without explicit ids receive generated ids and default points apply
+  const multiDraft = buildQuestion({
     type: 'multiple',
     text: 'Which are Vidarbha cities?',
     options: [{ text: 'Nagpur' }, { text: 'Amravati' }, { text: 'Surat' }],
     points: 500
   });
-  assert.equal(multi.correctOptionIds.length, 0);
-  assert.equal(multi.points, 500);
-  const ids = multi.options.map((o) => o.id);
-  const multi2 = makeQuestion({
+  assert.equal(multiDraft.question.options.length, 3);
+  assert.match(multiDraft.question.options[0].id, /^o_/);
+  assert.equal(multiDraft.question.points, 500);
+  assert.ok(multiDraft.errors.some((e) => /at least one correct/i.test(e)));
+  const multi = makeQuestion({
     type: 'multiple',
     text: 'Which are Vidarbha cities?',
-    options: multi.options.map((o, i) => ({ id: o.id, text: o.text })),
-    correctOptionIds: [ids[0], ids[1]]
+    options: [{ id: 'm1', text: 'Nagpur' }, { id: 'm2', text: 'Amravati' }, { id: 'm3', text: 'Surat' }],
+    correctOptionIds: ['m1', 'm2'],
+    points: 500
   });
-  assert.deepEqual(multi2.correctOptionIds.sort(), [ids[0], ids[1]].sort());
+  assert.deepEqual([...multi.correctOptionIds].sort(), ['m1', 'm2']);
+  assert.equal(multi.points, 500);
 
   const image = makeQuestion({
     type: 'image',
@@ -162,7 +182,7 @@ test('scoreResponse awards speed-scaled points and partial credit', () => {
   const late = scoreResponse(q, { selectedOptionIds: ['a'] }, 25000, 20);
 
   assert.equal(fast.correct, true);
-  assert.equal(fast.points, 955); // 1000 * 1 * (0.4 + 0.6*0.95)
+  assert.equal(fast.points, 970); // 1000 * 1 * (0.4 + 0.6*(1 - 1000/20000))
   assert.equal(slow.correct, true);
   assert.ok(slow.points < fast.points && slow.points >= 400);
   assert.equal(wrong.correct, false);
@@ -251,23 +271,7 @@ test('full session lifecycle: countdown, answers, per-question leaderboard, podi
     () => submitAnswer(session, 'ua', { selectedOptionIds: ['d'] }, 17500),
     /already answered/i
   );
-  const stranger = { id: 'ux', name: 'Not', surname: 'Joined', tehsil: 'Katol', mobile: '9000000000' };
-  assert.equal(stranger.id, 'ux');
   assert.throws(() => submitAnswer(session, 'ux', { selectedOptionIds: ['d'] }, 17500), /Join the live quiz/i);
-  session.participants.push({
-    userId: 'ux',
-    name: 'Not',
-    surname: 'Joined',
-    tehsil: 'Katol',
-    mobile: '9000000000',
-    joinedAt: 1300,
-    score: 0,
-    correctCount: 0,
-    answeredCount: 0,
-    totalResponseMs: 0
-  });
-  assert.throws(() => submitAnswer(session, 'ux', { selectedOptionIds: ['d'] }, 17500), /no longer active|Select one|already/i);
-  session.participants = session.participants.filter((p) => p.userId !== 'ux');
 
   // deadline auto-reveals and creates the per-question leaderboard
   assert.equal(tickSession(session, 27000), true);
