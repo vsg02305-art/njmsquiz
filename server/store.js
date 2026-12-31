@@ -13,8 +13,9 @@ function defaults() {
     sessions: [],
     broadcasts: [],
     ads: [],
+    notifications: [],
     otps: [],
-    config: { winnersCount: 5, activeSessionId: null },
+    config: { winnersCount: 5, activeSessionId: null, activeAdId: null, activeAdStartedAt: null },
     secret: null
   };
 }
@@ -38,7 +39,7 @@ class Store {
     const base = defaults();
     this.data = { ...base, ...(parsed || {}) };
     this.data.config = { ...base.config, ...(this.data.config || {}) };
-    for (const key of ['users', 'quizzes', 'sessions', 'broadcasts', 'ads', 'otps']) {
+    for (const key of ['users', 'quizzes', 'sessions', 'broadcasts', 'ads', 'notifications', 'otps']) {
       if (!Array.isArray(this.data[key])) this.data[key] = [];
     }
     if (!this.data.secret) this.data.secret = crypto.randomBytes(32).toString('hex');

@@ -29,6 +29,53 @@ export function activeAds(db = store.db()) {
   return db.ads.filter((a) => a.active !== false);
 }
 
+export function serializeAd(a, { featured = false } = {}) {
+  const mediaUrl = a.mediaUrl || a.videoUrl || a.imageUrl || '';
+  const mediaType =
+    a.mediaType || (/\.(mp4|webm|mov|ogv|ogg)(\?|#|$)/i.test(mediaUrl) ? 'video' : 'image');
+  return {
+    id: a.id,
+    title: a.title || '',
+    mediaType,
+    mediaUrl,
+    imageUrl: a.imageUrl || (mediaType === 'image' ? mediaUrl : ''),
+    videoUrl: a.videoUrl || (mediaType === 'video' ? mediaUrl : ''),
+    durationSeconds: a.durationSeconds || 8,
+    startedAt: a.startedAt || null,
+    isFeatured: featured
+  };
+}
+
+function serializeAds(db) {
+  const list = activeAds(db);
+  const featuredId = db.config.activeAdId || null;
+  const featured = featuredId ? list.find((a) => a.id === featuredId) : null;
+  const rest = featured ? list.filter((a) => a.id !== featured.id) : list;
+  return (featured ? [serializeAd(featured, { featured: true }), ...rest.map((a) => serializeAd(a))] : rest.map((a) => serializeAd(a)));
+}
+
+export function activeNotifications(db = store.db()) {
+  const now = Date.now();
+  return (db.notifications || [])
+    .filter((n) => n.active !== false && (n.endsAt || 0) > now)
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+}
+
+export function publicNotification(n) {
+  return {
+    id: n.id,
+    kind: n.kind || 'message',
+    title: n.title || '',
+    message: n.message || '',
+    type: n.type || 'info',
+    countdownSeconds: n.countdownSeconds || 0,
+    targetAt: n.targetAt || null,
+    createdAt: n.createdAt,
+    endsAt: n.endsAt,
+    active: n.active !== false
+  };
+}
+
 export function adminSessionDetail(session, db = store.db()) {
   if (!session) return null;
   const q = session.currentQuestionIndex >= 0 ? session.questions[session.currentQuestionIndex] : null;
@@ -109,8 +156,12 @@ export function adminLiveState() {
       quizzes: db.quizzes.length,
       sessions: db.sessions.length,
       ads: db.ads.length,
+      notifications: activeNotifications(db).length,
       broadcasts: db.broadcasts.length
-    }
+    },
+    activeAdId: db.config.activeAdId || null,
+    adStartedAt: db.config.activeAdStartedAt || null,
+    notifications: activeNotifications(db).map(publicNotification)
   };
 }
 
@@ -122,7 +173,10 @@ export function userLiveState(userId) {
   const base = {
     serverTime: now,
     winnersCount,
-    ads: activeAds(db).map((a) => ({ id: a.id, title: a.title, imageUrl: a.imageUrl, durationSeconds: a.durationSeconds }))
+    ads: serializeAds(db),
+    activeAdId: db.config.activeAdId || null,
+    adStartedAt: db.config.activeAdStartedAt || null,
+    notifications: activeNotifications(db).map(publicNotification)
   };
   if (!session) return { ...base, phase: 'idle', session: null, ads: base.ads };
 
@@ -324,6 +378,15 @@ export function pushBroadcast(broadcast) {
 export function pushAdminEvent(event, data) {
   const admin = adminClientsList();
   for (const res of admin) safeWrite(res, event, data);
+}
+
+export function pushNotifications() {
+  const payload = { notifications: activeNotifications().map(publicNotification), serverTime: Date.now() };
+  for (const [, set] of userClientEntries()) {
+    for (const res of set) safeWrite(res, 'notifications', payload);
+  }
+  const admin = adminClientsList();
+  for (const res of admin) safeWrite(res, 'notifications', payload);
 }
 
 export function tickOnce(now = Date.now()) {
