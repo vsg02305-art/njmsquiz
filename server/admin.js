@@ -52,6 +52,13 @@ const VIDEO_TYPES = {
   'video/ogg': 'ogv'
 };
 
+function removeLogoFile(url) {
+  if (typeof url !== 'string' || !url.startsWith('/uploads/logo_')) return;
+  const name = path.basename(url);
+  if (!name.startsWith('logo_')) return;
+  try { fs.unlinkSync(path.join(UPLOADS_DIR, name)); } catch { /* ignore missing file */ }
+}
+
 function openSse(res, eventName, buildState) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -1417,6 +1424,44 @@ export function registerAdminApi(app) {
     })
   );
 
+  // ---------- Custom logo ----------
+  app.post(
+    '/api/admin/logo',
+    requireAdmin,
+    upload.single('file'),
+    wrap(async (req, res) => {
+      if (!req.file) throw new ApiError('Choose a logo image to upload.', 400);
+      const mime = String(req.file.mimetype || '').toLowerCase();
+      const ext = IMAGE_TYPES[mime];
+      if (!ext) {
+        throw new ApiError('Logo must be an image (PNG, JPG, WEBP or GIF).', 400);
+      }
+      const db = store.db();
+      const previous = db.config.logoUrl || '';
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      const filename = `logo_${newId(10)}.${ext}`;
+      fs.writeFileSync(path.join(UPLOADS_DIR, filename), req.file.buffer);
+      db.config.logoUrl = `/uploads/${filename}`;
+      removeLogoFile(previous);
+      store.markDirty();
+      schedulePush();
+      res.status(201).json({ logoUrl: db.config.logoUrl });
+    })
+  );
+
+  app.delete(
+    '/api/admin/logo',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const db = store.db();
+      removeLogoFile(db.config.logoUrl || '');
+      db.config.logoUrl = '';
+      store.markDirty();
+      schedulePush();
+      res.json({ logoUrl: '' });
+    })
+  );
+
   // ---------- Users ----------
   app.get(
     '/api/admin/users',
@@ -1470,7 +1515,7 @@ export function registerAdminApi(app) {
     requireAdmin,
     wrap(async (req, res) => {
       const db = store.db();
-      res.json({ winnersCount: db.config.winnersCount, activeSessionId: db.config.activeSessionId || null });
+      res.json({ winnersCount: db.config.winnersCount, logoUrl: db.config.logoUrl || '', activeSessionId: db.config.activeSessionId || null });
     })
   );
 
@@ -1486,7 +1531,7 @@ export function registerAdminApi(app) {
       db.config.winnersCount = winnersCount;
       store.markDirty();
       schedulePush();
-      res.json({ winnersCount: db.config.winnersCount, activeSessionId: db.config.activeSessionId || null });
+      res.json({ winnersCount: db.config.winnersCount, logoUrl: db.config.logoUrl || '', activeSessionId: db.config.activeSessionId || null });
     })
   );
 }

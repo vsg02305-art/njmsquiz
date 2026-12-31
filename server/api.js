@@ -205,6 +205,7 @@ export function registerApi(app) {
     pruneOtps();
     res.json({
       appName: 'NJMS Quiz Up',
+      logoUrl: store.db().config.logoUrl || '',
       tehsils: TEHSILS,
       smsProvider: smsProvider(),
       demoOtp: isDemoOtpMode(),

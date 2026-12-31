@@ -150,6 +150,7 @@ export function adminLiveState() {
   return {
     serverTime: Date.now(),
     winnersCount: db.config.winnersCount,
+    logoUrl: db.config.logoUrl || '',
     activeSession: adminSessionDetail(session, db),
     counts: {
       users: db.users.length,
@@ -173,6 +174,7 @@ export function userLiveState(userId) {
   const base = {
     serverTime: now,
     winnersCount,
+    logoUrl: db.config.logoUrl || '',
     upcoming: upcomingQuizzes(db),
     ads: serializeAds(db),
     activeAdId: db.config.activeAdId || null,
@@ -351,7 +353,8 @@ export function publicLiveSummary() {
   const session = currentSession(db);
   const now = Date.now();
   const upcoming = upcomingQuizzes(db);
-  if (!session) return { live: false, phase: 'idle', upcoming, serverTime: now };
+  const logoUrl = db.config.logoUrl || '';
+  if (!session) return { live: false, phase: 'idle', upcoming, logoUrl, serverTime: now };
   const isEnded = session.status === 'ended';
   const board = isEnded && session.finalLeaderboard ? session.finalLeaderboard : buildLeaderboard(session);
   const leaderboard = (board || []).map((row) => ({
@@ -369,6 +372,7 @@ export function publicLiveSummary() {
   return {
     live: !isEnded,
     phase: isEnded ? 'ended' : session.status,
+    logoUrl,
     title: session.title,
     description: session.description || '',
     participantCount: session.participants.length,

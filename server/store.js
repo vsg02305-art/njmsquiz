@@ -15,7 +15,7 @@ function defaults() {
     ads: [],
     notifications: [],
     otps: [],
-    config: { winnersCount: 5, activeSessionId: null, activeAdId: null, activeAdStartedAt: null },
+    config: { winnersCount: 5, logoUrl: '', activeSessionId: null, activeAdId: null, activeAdStartedAt: null },
     secret: null
   };
 }
