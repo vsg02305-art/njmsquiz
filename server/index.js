@@ -69,6 +69,10 @@ export function createApp() {
     })
   );
 
+  app.use('/assets', (req, res) => {
+    res.status(404).type('text/plain').send('Asset not found.');
+  });
+
   app.use((req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
     res.setHeader('Cache-Control', 'no-cache');
