@@ -622,6 +622,21 @@ export function createUserApp(root) {
     </section>`;
   }
   async function renderLanding() {
+    if (state.token) {
+      const key = `member|${state.user?.id || ''}`;
+      if (key !== state.landingKey || !view() || !view().querySelector('[data-member-live-landing]')) {
+        state.landingKey = key;
+        setView(`
+          <div data-member-live-landing class="narrow">
+            <section class="card elevated" style="max-width:560px;margin:24px auto;text-align:center">
+              <div class="eyebrow">NJMS Quiz Up</div>
+              <h1 class="section-title" style="margin:6px 0 18px">Live Quiz</h1>
+              <a class="btn btn-primary btn-lg" href="#/play">${icons.play}<span>Join live quiz</span></a>
+            </section>
+          </div>`);
+      }
+      return;
+    }
     const sum = liveSummary();
     const upcoming = state.live && Array.isArray(state.live.upcoming)
       ? state.live.upcoming
