@@ -730,6 +730,9 @@ test('default NJMS Quiz Up logo, custom portal logo upload, exposure in meta/liv
   const defaultLogo = await fetch(base + defaultLogoUrl);
   assert.equal(defaultLogo.status, 200);
   assert.match(defaultLogo.headers.get('content-type'), /image\/svg\+xml/);
+  const eventBadge = await fetch(base + '/assets/njms-quiz-up-event-badge.jpg');
+  assert.equal(eventBadge.status, 200);
+  assert.match(eventBadge.headers.get('content-type'), /image\/jpeg/);
   const oldBadge = await fetch(base + '/assets/njms-quiz-up-badge.png');
   assert.equal(oldBadge.status, 404);
   assert.doesNotMatch(oldBadge.headers.get('content-type'), /image\/png/);
