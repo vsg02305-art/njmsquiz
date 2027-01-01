@@ -130,6 +130,7 @@ export function createUserApp(root) {
   function topbarHtml() {
     const path = currentPath();
     const active = (href, exact) => (exact ? path === href : (path === href || (href !== '/' && path.startsWith(href)))) ? ' active' : '';
+    const aria = (href, exact) => (active(href, exact) ? ' aria-current="page"' : '');
     const liveOn = Boolean(state.live && state.live.session && state.live.phase !== 'ended' && state.live.phase !== 'idle');
     const authed = Boolean(state.token);
     const right = authed
@@ -142,11 +143,11 @@ export function createUserApp(root) {
     return `<header class="topbar"><div class="topbar-inner">
       <a class="brand" href="#/"><span class="brand-mark brand-logo">${brandLogo(currentLogoUrl())}</span><span class="brand-name">NJMS <em>Quiz Up</em></span></a>
       <nav class="nav">
-        <a class="nav-link${active('/', true)}" href="#/"><span class="online-dot${liveOn ? '' : ' hidden'}" data-nav-live-dot></span>Live Quiz</a>
-        <a class="nav-link${active('/leaderboard')}" href="#/leaderboard">Leaderboard</a>
+        <a class="nav-link${active('/', true)}"${aria('/', true)} href="#/"><span class="online-dot${liveOn ? '' : ' hidden'}" data-nav-live-dot></span>Live Quiz</a>
+        <a class="nav-link${active('/leaderboard')}"${aria('/leaderboard')} href="#/leaderboard">Leaderboard</a>
         ${authed
-          ? `<a class="nav-link${active('/history')}" href="#/history">History</a>
-        <a class="nav-link${active('/profile')}" href="#/profile">Profile</a>`
+          ? `<a class="nav-link${active('/history')}"${aria('/history')} href="#/history">History</a>
+        <a class="nav-link${active('/profile')}"${aria('/profile')} href="#/profile">Profile</a>`
           : ''}
       </nav>
       <div class="topbar-right">${right}</div>
@@ -165,7 +166,10 @@ export function createUserApp(root) {
     const logoutBtn = root.querySelector('[data-logout]');
     if (logoutBtn) logoutBtn.addEventListener('click', () => doLogout(false));
   }
-  function setView(html) { if (state.els.view) state.els.view.innerHTML = html; }
+  function setView(html) {
+    if (state.qKeys) { document.removeEventListener('keydown', state.qKeys); state.qKeys = null; }
+    if (state.els.view) state.els.view.innerHTML = html;
+  }
   function view() { return state.els.view; }
   function pageHead(title, sub, rightHtml = '') {
     return `<div class="page-head between"><div><h1 class="page-title">${esc(title)}</h1>${sub ? `<p class="page-sub">${esc(sub)}</p>` : ''}</div>${rightHtml}</div>`;
@@ -671,15 +675,21 @@ export function createUserApp(root) {
   }
   async function renderLanding() {
     if (state.token) {
-      const key = `member|${state.user?.id || ''}`;
+      const liveNow = Boolean(state.live && state.live.session && state.live.phase !== 'ended' && state.live.phase !== 'idle');
+      const joined = Boolean(liveNow && state.live.joined);
+      const key = `member|${state.user?.id || ''}|${liveNow ? 1 : 0}|${joined ? 1 : 0}`;
       if (key !== state.landingKey || !view() || !view().querySelector('[data-member-live-landing]')) {
         state.landingKey = key;
         setView(`
           <div data-member-live-landing class="narrow">
-            <section class="card elevated" style="max-width:560px;margin:24px auto;text-align:center">
+            <section class="card elevated member-live-card">
               <div class="eyebrow">NJMS Quiz Up</div>
-              <h1 class="section-title" style="margin:6px 0 18px">Live Quiz</h1>
-              <a class="btn btn-primary btn-lg" href="#/play">${icons.play}<span>Join live quiz</span></a>
+              <h1 class="section-title">Live Quiz</h1>
+              <div class="member-live-status">
+                <span class="pill ${liveNow ? 'pill-live' : 'pill-idle'}">${liveNow ? '<span class="online-dot"></span>Live now' : 'Waiting for the host'}</span>
+                <span class="muted small">${liveNow ? (joined ? 'You are in this quiz. Open the quiz screen to continue playing.' : 'The quiz is running — join before the next question.') : 'No quiz is running yet. Open the quiz screen and you will be ready the moment the host starts.'}</span>
+              </div>
+              <a class="btn btn-primary btn-lg member-live-cta" href="#/play">${icons.play}<span>Join live quiz</span></a>
             </section>
           </div>`);
       }
@@ -1298,7 +1308,7 @@ export function createUserApp(root) {
     const submitRow = submitted
       ? `<div class="submit-row"><span class="submitted-badge">${icons.check}<span>Answer submitted — waiting for the result…</span></span><span class="muted small">${fmtNum(s.participantCount)} players in quiz</span></div>`
       : `<div class="submit-row">
-          <span class="muted small">${isMulti ? 'Select all correct options, then submit.' : isText ? 'Type your answer, then submit.' : 'Pick one answer and submit.'}</span>
+          <span class="muted small">${isMulti ? 'Select all correct options, then submit.' : isText ? 'Type your answer, then submit.' : 'Pick one answer and submit.'}${!isText && q.options.length <= 9 ? ` <span class="kbd-hint"><kbd>1</kbd>–<kbd>${Math.min(9, q.options.length)}</kbd> or <kbd>A</kbd>–<kbd>${String.fromCharCode(64 + Math.min(9, q.options.length))}</kbd> to pick · <kbd>Enter</kbd> to submit</span>` : ''}</span>
           <button class="btn btn-primary btn-lg" type="button" data-submit disabled>Submit answer</button>
         </div>`;
 
@@ -1353,6 +1363,27 @@ export function createUserApp(root) {
           syncSubmit();
         });
       });
+      // Desktop keyboard shortcuts: 1-9 / A-I pick an option, Enter submits.
+      const optionBtns = [...v.querySelectorAll('.option[data-opt-id]')];
+      const keyHandler = (e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+        const t = e.target || {};
+        if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable) return;
+        const digit = '123456789'.indexOf(e.key);
+        const letter = typeof e.key === 'string' ? 'abcdefghi'.indexOf(e.key.toLowerCase()) : -1;
+        const idx = digit >= 0 ? digit : letter;
+        if (idx >= 0 && idx < optionBtns.length && !optionBtns[idx].disabled) {
+          e.preventDefault();
+          optionBtns[idx].click();
+          return;
+        }
+        if (e.key === 'Enter' && !submit.disabled) {
+          e.preventDefault();
+          submit.click();
+        }
+      };
+      document.addEventListener('keydown', keyHandler);
+      state.qKeys = keyHandler;
     }
     syncSubmit();
     const doSubmit = async () => {

@@ -37,6 +37,18 @@ const VIEW_TITLES = {
   notifications: 'In-app notifications', ads: 'Sponsored ads', settings: 'Settings'
 };
 
+const VIEW_HINTS = {
+  console: 'Start a live quiz, control the stage, run the timeline and send quick updates.',
+  quizzes: 'Create quizzes and add questions one by one or upload them in bulk.',
+  sessions: 'Every past session with its results, answers and exports.',
+  leaderboard: 'Overall ranking across all quizzes and sessions.',
+  participants: 'Registered players and their contact details.',
+  broadcast: 'Push a live in-app notification to every participant screen right now.',
+  notifications: 'Schedule and manage messages shown inside the participant app.',
+  ads: 'Upload image or video ads that rotate on the participant portal.',
+  settings: 'Logo, quiz defaults and host account information.'
+};
+
 const STATUS_PILL = {
   lobby: 'pill-live', countdown: 'pill-warn', question: 'pill-live',
   leaderboard: 'pill-violet', ended: 'pill-idle'
@@ -437,7 +449,7 @@ export function createAdminApp(root) {
       <aside class="dash-side">
         <a class="dash-brand" href="#/admin/console"><span class="brand-mark brand-logo">${brandLogo(state.logoUrl)}</span><span class="dash-brand-text"><strong>NJMS Quiz Up</strong><small>host panel</small></span></a>
         <nav class="dash-nav" aria-label="Host panel">
-          ${NAV.map((n) => `<a class="dash-nav-item${r.view === n.key || (r.view === 'quizzes' && n.key === 'quizzes') ? ' active' : ''}" href="#/admin/${n.key}">${icons[n.icon]}<span>${esc(n.label)}</span></a>`).join('')}
+          ${NAV.map((n) => { const on = r.view === n.key; return `<a class="dash-nav-item${on ? ' active' : ''}" href="#/admin/${n.key}"${on ? ' aria-current="page"' : ''}>${icons[n.icon]}<span>${esc(n.label)}</span></a>`; }).join('')}
         </nav>
         <div class="dash-side-foot">
           <a class="dash-nav-item" href="#/">${icons.user}<span>Participant portal</span></a>
@@ -447,7 +459,7 @@ export function createAdminApp(root) {
       <main class="dash-main">
         <header class="dash-top">
           <div><h1 class="dash-title">${esc(title)}</h1>
-            <div class="dash-sub">Signed in as ${esc(state.me?.username || 'admin')} · NJMS Quiz Up host panel</div></div>
+            <div class="dash-sub">${esc(VIEW_HINTS[r.view] || 'Manage your live quiz.')} <span class="faint">· Signed in as ${esc(state.me?.username || 'admin')}</span></div></div>
           <div class="dash-top-actions"><span class="pill pill-idle" data-live-pill>…</span></div>
         </header>
         <div id="dashView" class="dash-view"></div>
