@@ -160,6 +160,7 @@ export function createUserApp(root) {
     </div></footer>`;
   }
   function ensureShell() {
+    if (state.destroyed) return;
     root.innerHTML = `${topbarHtml()}<main class="page"><div id="view"></div></main>${footerHtml()}`;
     state.lastBrandLogo = currentLogoUrl();
     state.els.view = document.getElementById('view');
@@ -167,6 +168,7 @@ export function createUserApp(root) {
     if (logoutBtn) logoutBtn.addEventListener('click', () => doLogout(false));
   }
   function setView(html) {
+    if (state.destroyed) return;
     if (state.qKeys) { document.removeEventListener('keydown', state.qKeys); state.qKeys = null; }
     if (state.els.view) state.els.view.innerHTML = html;
   }
@@ -594,6 +596,7 @@ export function createUserApp(root) {
 
   /* ---------------------------------- route render ---------------------------------- */
   async function render(forceShell = false) {
+    if (state.destroyed) return;
     const path = currentPath();
     if (!state.meta && !state.bootPromise) {
       if (!state.els.view) ensureShell();
@@ -609,6 +612,7 @@ export function createUserApp(root) {
   }
 
   async function renderView() {
+    if (state.destroyed) return;
     const seq = ++state.renderSeq;
     const path = currentPath();
 
@@ -635,7 +639,7 @@ export function createUserApp(root) {
       <div class="center mt-16"><a class="btn btn-primary" href="#/">Go to home</a></div>`);
   }
   function renderShellOnly() {
-    if (!state.meta) return;
+    if (state.destroyed || !state.meta) return;
     ensureShell();
   }
 
