@@ -704,7 +704,9 @@ test('auto quiz flow: auto reveal, automatic leaderboard, auto next, pause/resum
   assert.equal(r.status, 200);
   assert.equal(r.json.session.status, 'stopped');
   assert.equal(r.json.session.stoppedFromStatus, 'question');
-  assert.ok(r.json.session.stoppedRemainingMs > 0);
+  const pausedRemainingMs = r.json.session.stoppedRemainingMs;
+  assert.ok(pausedRemainingMs > 0);
+  assert.ok(pausedRemainingMs < 30000, 'the paused timer should keep the remaining time, not the full timer');
   r = await call('/api/live/state', { token: ctx.userA.token });
   assert.equal(r.json.phase, 'stopped');
   r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q2Id, selectedOptionIds: ['b'] } });
@@ -717,7 +719,9 @@ test('auto quiz flow: auto reveal, automatic leaderboard, auto next, pause/resum
   assert.equal(r.json.session.status, 'question');
   assert.equal(r.json.session.currentQuestionIndex, 1);
   assert.ok(r.json.session.phaseEndsAt > 0);
-  assert.ok(r.json.session.phaseEndsAt <= originalEndsAt, 'remaining time must not restart from the full timer');
+  const resumedRemainingMs = r.json.session.phaseEndsAt - Date.now();
+  assert.ok(Math.abs(resumedRemainingMs - pausedRemainingMs) < 1200, 'resume must continue from the paused remaining time');
+  assert.ok(originalEndsAt > 0);
 
   // host can show a live advertisement (image or video) on participants' screens and hide it again
   r = await call('/api/admin/ads', {
