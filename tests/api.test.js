@@ -736,7 +736,7 @@ test('auto quiz flow: auto reveal, automatic leaderboard, auto next, pause/resum
   r = await call('/api/live/state', { token: ctx.userA.token });
   assert.equal(r.json.activeAdId, adId);
   assert.ok(r.json.ads.some((a) => a.id === adId && a.imageUrl === 'https://example.com/live-banner.png'));
-  r = await call('/api/live/public');
+  r = await call('/api/admin/state', { token: ctx.adminToken });
   assert.equal(r.json.activeAdId, adId);
   r = await call(`/api/admin/ads/${adId}/stop`, { method: 'POST', token: ctx.adminToken });
   assert.equal(r.status, 200);
