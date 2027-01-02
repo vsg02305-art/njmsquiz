@@ -236,7 +236,7 @@ export function createAdminApp(root) {
     const music = s.backgroundMusic || {};
     return [s.id, s.status, s.currentQuestionIndex, s.participantCount, s.onlineCount,
       s.answeredCount, s.phaseEndsAt || 0, s.phaseStartedAt || 0, s.videoUrl || '',
-      s.currentTimelineIndex ?? -1, (s.timeline || []).length,
+      s.currentTimelineIndex ?? -1, (s.timeline || []).length, state.live?.activeAdId || '',
       s.stoppedAt || 0, (s.timeline || []).map((seg) => `${seg.type}:${seg.id || ''}:${seg.url || ''}:${seg.title || ''}:${seg.durationSeconds || 0}`).join(','),
       `${music.playing ? 1 : 0}|${music.url || ''}|${music.title || ''}|${music.volume ?? ''}|${music.loop === false ? 0 : 1}`].join('|');
   }
@@ -634,7 +634,7 @@ export function createAdminApp(root) {
       <div class="big-countdown" data-countdown-big>…</div>
       <p class="muted">${fmtNum(s.participantCount)} participants are in. The first question opens automatically when the countdown reaches zero.</p>
       <div class="stage-actions">
-        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Stop quiz</span></button>
+        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Pause quiz</span></button>
         <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
       </div>
     </section>`;
@@ -653,7 +653,7 @@ export function createAdminApp(root) {
       </div>
       <div class="stage-actions">
         <button class="btn btn-primary" data-act="next" type="button">${icons.play}<span>Skip to next segment</span></button>
-        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Stop quiz</span></button>
+        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Pause quiz</span></button>
         <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
       </div>
       <div class="hint">The video advances automatically when the segment timer ends.</div>
@@ -663,8 +663,8 @@ export function createAdminApp(root) {
   function stoppedStageHtml(s) {
     return `<section class="card stage stage-center">
       <div class="stage-head"><span class="pill pill-warn">Paused</span></div>
-      <h2 class="stage-title">Quiz stopped</h2>
-      <p class="muted">The clock, timeline and background music are paused. Resume to replay the current segment from the start, or end the quiz to publish results.</p>
+      <h2 class="stage-title">Quiz paused</h2>
+      <p class="muted">The timer and background music are frozen for everyone. Resume to continue from the exact moment you paused, or end the quiz to publish results.</p>
       <div class="stage-actions">
         <button class="btn btn-primary btn-lg" data-act="start" type="button">${icons.play}<span>Resume quiz</span></button>
         <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
@@ -705,10 +705,10 @@ export function createAdminApp(root) {
       <details class="answer-key"><summary>Answer key (host only — players cannot see this)</summary>${keyHtml}</details>
       <div class="stage-actions">
         <button class="btn btn-primary" data-act="reveal" type="button">${icons.eye}<span>Reveal answer now</span></button>
-        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Stop quiz</span></button>
+        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Pause quiz</span></button>
         <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
       </div>
-      <div class="hint">The question closes automatically when the timer ends — or press Reveal to stop the timer early and show the leaderboard.</div>
+      <div class="hint">Fully automatic: when everyone answers or the timer runs out, the answer is revealed and the leaderboard pops up, then the next question opens on its own. Press Reveal to jump ahead, or Pause to freeze the timer if needed.</div>
     </section>`;
   }
 
@@ -738,11 +738,11 @@ export function createAdminApp(root) {
       ${answer ? `<div class="muted">Correct answer: <strong>${esc(answer)}</strong></div>` : ''}
       <div class="adb-list mt-16">${rows || '<div class="muted small">No scores yet.</div>'}</div>
       <div class="stage-actions">
-        <button class="btn btn-primary btn-lg" data-act="next" type="button">${hasNext ? icons.play : icons.trophy}<span>${hasNext ? nextLabel : 'Show final results'}</span></button>
-        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Stop quiz</span></button>
+        <button class="btn btn-primary btn-lg" data-act="next" type="button">${hasNext ? icons.play : icons.trophy}<span>${hasNext ? `${nextLabel} now` : 'Show final results now'}</span></button>
+        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Pause quiz</span></button>
         <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
       </div>
-      <div class="hint">${hasNext ? `The leaderboard stays on participants’ screens until you open the next timeline segment (${esc(nextLabel)}).` : 'Showing final results publishes the final leaderboard and saves the attempt to every participant’s history.'}</div>
+      <div class="hint">${hasNext ? `The next segment (${esc(nextLabel)}) opens automatically in a few seconds. Press the button to skip the wait, or Pause to freeze the countdown.` : 'Final results publish automatically in a few seconds and the attempt is saved to every participant’s history. Press Pause to hold here.'}</div>
     </section>`;
   }
 
@@ -854,6 +854,25 @@ export function createAdminApp(root) {
     </section>`;
   }
 
+  function liveAdPanelHtml() {
+    const ads = state.ads || [];
+    const activeId = state.live?.activeAdId || null;
+    const active = ads.find((a) => a.id === activeId);
+    const opts = ads.map((a) => `<option value="${esc(a.id)}"${a.id === activeId ? ' selected' : ''}>${esc(a.title || 'Advertisement')} · ${a.mediaType === 'video' ? 'Video' : 'Image'}</option>`).join('');
+    return `<section class="card">
+      <div class="card-head"><h3 class="card-title">${icons.eye} Live advertisement</h3><span class="pill ${active ? 'pill-live' : 'pill-idle'}">${active ? 'Showing now' : 'Not showing'}</span></div>
+      ${ads.length
+        ? `<div class="row gap-8 mt-8">
+            <select class="input grow" id="liveAdSelect" aria-label="Advertisement to show" ${active ? 'disabled' : ''}>${opts}</select>
+            ${active
+              ? `<button class="btn btn-warn" data-ad-hide type="button">${icons.x}<span>Hide ad</span></button>`
+              : `<button class="btn btn-primary" data-ad-show type="button">${icons.play}<span>Show ad</span></button>`}
+          </div>
+          <div class="hint">${active ? `“${esc(active.title || 'Advertisement')}” is on every participant’s screen right now.` : 'Shows the selected video or image ad on every participant screen instantly, then hide it whenever you like.'}</div>`
+        : `<div class="hint">No ads yet. Open the <a href="#/admin/ads">Ads</a> page to upload an image or video advertisement first.</div>`}
+    </section>`;
+  }
+
   function renderLiveConsole(el, s) {
     const q = s.currentQuestion;
     const ps = s.participants || [];
@@ -876,11 +895,53 @@ export function createAdminApp(root) {
           </div>
           ${ps.length > 80 ? `<div class="hint">Showing the first 80 of ${fmtNum(ps.length)} participants.</div>` : ''}
         </section>
+        ${liveAdPanelHtml()}
         ${musicPanelHtml(s)}
       </aside>
     </div>
     ${timelinePanelHtml(s)}`;
     el.querySelectorAll('[data-act]').forEach((btn) => btn.addEventListener('click', () => onConsoleAction(btn, s)));
+
+    const adShow = el.querySelector('[data-ad-show]');
+    if (adShow) adShow.addEventListener('click', () => {
+      const sel = el.querySelector('#liveAdSelect');
+      const id = sel ? sel.value : '';
+      if (!id) { toast('Choose an advertisement first.', 'warning'); return; }
+      withBusy(adShow, async () => {
+        try {
+          await adm.post(`/api/admin/ads/${encodeURIComponent(id)}/start`, {});
+          state.ads = (state.ads || []).map((a) => ({ ...a, active: a.id === id }));
+          if (state.live) state.live = { ...state.live, activeAdId: id, adStartedAt: Date.now() };
+          state.lastLiveKey = liveKey();
+          toast('Advertisement is live on participants’ screens.', 'success');
+          paintView();
+          refreshLive();
+        } catch (err) { toast(err?.message || 'Could not show the ad.', 'danger'); }
+      });
+    });
+    const adHide = el.querySelector('[data-ad-hide]');
+    if (adHide) adHide.addEventListener('click', () => {
+      const activeId = state.live?.activeAdId || '';
+      if (!activeId) return;
+      withBusy(adHide, async () => {
+        try {
+          await adm.post(`/api/admin/ads/${encodeURIComponent(activeId)}/stop`, {});
+          state.ads = (state.ads || []).map((a) => ({ ...a, active: false }));
+          if (state.live) state.live = { ...state.live, activeAdId: null, adStartedAt: null };
+          state.lastLiveKey = liveKey();
+          toast('Live ad hidden.', 'success');
+          paintView();
+          refreshLive();
+        } catch (err) { toast(err?.message || 'Could not hide the ad.', 'danger'); }
+      });
+    });
+    if (state.ads === null) {
+      adm.get('/api/admin/ads').then((d) => {
+        state.ads = (d && d.ads) || [];
+        state.lastLiveKey = '';
+        paintView();
+      }).catch(() => { state.ads = []; });
+    }
     const vf = el.querySelector('#lobbyVideoForm');
     if (vf) vf.addEventListener('submit', (e) => {
       e.preventDefault();
