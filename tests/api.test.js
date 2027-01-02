@@ -417,7 +417,8 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   assert.equal(adminSetStart.json.session.status, 'prequestion');
   assert.equal(adminSetStart.json.session.currentQuestionIndex, 0);
   const adminQ1 = await call(`/api/admin/sessions/${ctx.sessionId}`, { token: ctx.adminToken });
-  assert.equal(adminQ1.json.session.currentQuestion, null);
+  assert.equal(adminQ1.json.session.status, 'prequestion');
+  assert.deepEqual(adminQ1.json.session.currentQuestion.correctOptionIds, ['a']);
 
   // users see question 1 WITHOUT answers
   r = await waitForLiveQuestion(ctx.userA.token, 0);
