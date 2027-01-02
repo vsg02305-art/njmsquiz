@@ -52,6 +52,17 @@ async function waitForLiveQuestion(token, index, timeoutMs = 9000) {
   throw new Error(`Timed out waiting for question ${index}: ${JSON.stringify(last && last.json)}`);
 }
 
+async function waitForLivePhase(token, phase, timeoutMs = 9000) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    last = await call('/api/live/state', { token });
+    if (last.json && last.json.phase === phase) return last;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Timed out waiting for phase ${phase}: ${JSON.stringify(last && last.json)}`);
+}
+
 async function registerUser({ name, surname, tehsil, mobile }) {
   const request = await call('/api/auth/otp/request', {
     method: 'POST',
@@ -278,7 +289,7 @@ test('admin login, quiz setup, question types and validation', async () => {
     text: 'Which river flows through Nagpur?',
     options: [{ id: 'a', text: 'Nag River' }, { id: 'b', text: 'Pench River' }, { id: 'c', text: 'Godavari River' }],
     correctOptionIds: ['a'],
-    timerSeconds: 30,
+    timerSeconds: 5,
     points: 1000
   });
   const q2 = await addQuestion({
@@ -286,6 +297,7 @@ test('admin login, quiz setup, question types and validation', async () => {
     text: 'Which of these cities are in Maharashtra?',
     options: [{ id: 'm1', text: 'Nagpur' }, { id: 'm2', text: 'Amravati' }, { id: 'm3', text: 'Surat' }],
     correctOptionIds: ['m1', 'm2'],
+    timerSeconds: 5,
     points: 1000
   });
   const q3 = await addQuestion({
@@ -293,6 +305,7 @@ test('admin login, quiz setup, question types and validation', async () => {
     text: 'Nagpur is the winter capital of Maharashtra.',
     options: [{ id: 't', text: 'True' }, { id: 'f', text: 'False' }],
     correctOptionIds: ['f'],
+    timerSeconds: 5,
     points: 1000
   });
   const q4 = await addQuestion({
@@ -300,6 +313,7 @@ test('admin login, quiz setup, question types and validation', async () => {
     text: 'Name the famous orange city of Vidarbha.',
     correctText: 'Nagpur',
     acceptedAnswers: ['Orange City'],
+    timerSeconds: 5,
     points: 1000
   });
   const q5 = await addQuestion({
@@ -308,6 +322,7 @@ test('admin login, quiz setup, question types and validation', async () => {
     options: [{ id: 'x', text: 'Deekshabhoomi' }, { id: 'y', text: 'Sitabuldi Fort' }],
     correctOptionIds: ['x'],
     mediaUrl: '/uploads/image_demo.png',
+    timerSeconds: 5,
     points: 1000
   });
   ctx.q = { q1, q2, q3, q4, q5 };
@@ -427,7 +442,7 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   assert.equal(r.json.question.text, 'Which river flows through Nagpur?');
   assert.deepEqual(r.json.question.options.map((o) => o.text), ['Nag River', 'Pench River', 'Godavari River']);
   assert.equal(r.json.question.correctOptionIds, undefined);
-  assert.equal(r.json.question.timerSeconds, 30);
+  assert.equal(r.json.question.timerSeconds, 5);
   assert.equal(r.json.myAnswer.submitted, false);
   ctx.q1Id = r.json.question.id;
 
@@ -444,13 +459,23 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   assert.equal(r.status, 200);
 
   r = await call(`/api/admin/sessions/${ctx.sessionId}`, { token: ctx.adminToken });
+  assert.equal(r.json.session.status, 'question');
   assert.equal(r.json.session.currentQuestion.answeredCount, 2);
   assert.equal(r.json.session.currentQuestion.totalParticipants, 2);
   assert.equal(r.json.session.leaderboard.length, 2);
 
-  // reveal -> per-question leaderboard pushed live
+  // answering everyone does not reveal early; host reveal is rejected until the timer finishes
   r = await call(`/api/admin/sessions/${ctx.sessionId}/reveal`, { method: 'POST', token: ctx.adminToken });
-  assert.equal(r.status, 200);
+  assert.equal(r.status, 409);
+  assert.match(r.json.error, /timer ends/i);
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.phase, 'question');
+  assert.equal(r.json.question.correctOptionIds, undefined);
+
+  // timer expiry -> per-question leaderboard pushed live automatically
+  r = await waitForLivePhase(ctx.userA.token, 'leaderboard');
+  assert.deepEqual(r.json.questionResult.correctOptionIds, ['a']);
+  r = await call(`/api/admin/sessions/${ctx.sessionId}`, { token: ctx.adminToken });
   assert.equal(r.json.session.status, 'leaderboard');
   assert.equal(r.json.session.questionResult.correctCount, 1);
   assert.equal(r.json.session.questionResult.answeredCount, 2);
@@ -488,7 +513,10 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   r = await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: q2Id, selectedOptionIds: ['m1', 'm3'] } });
   assert.equal(r.status, 200);
 
-  // next while open: reveals Q2 and moves to Q3's pre-question countdown
+  // next while the timer is still running: rejected, then Q2 reveals on timer expiry
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 409);
+  await waitForLivePhase(ctx.userA.token, 'leaderboard');
   r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
   assert.equal(r.status, 200);
   assert.equal(r.json.session.currentQuestionIndex, 2);
@@ -500,7 +528,9 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q3Id, selectedOptionIds: ['f'] } });
   assert.equal(r.status, 200);
   r = await call(`/api/admin/sessions/${ctx.sessionId}/reveal`, { method: 'POST', token: ctx.adminToken });
-  assert.equal(r.status, 200);
+  assert.equal(r.status, 409);
+  await waitForLivePhase(ctx.userA.token, 'leaderboard');
+  r = await call(`/api/admin/sessions/${ctx.sessionId}`, { token: ctx.adminToken });
   assert.equal(r.json.session.questionResult.answeredCount, 1);
   r = await call('/api/live/state', { token: ctx.userB.token });
   assert.equal(r.json.myAnswer.unanswered, true);
@@ -520,7 +550,10 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   r = await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: q4Id, textAnswer: 'Orange City' } });
   assert.equal(r.status, 409);
 
-  // move to Q5 (image)
+  // Q4 stays open until its timer expires; then move to Q5
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 409);
+  await waitForLivePhase(ctx.userA.token, 'leaderboard');
   r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
   assert.equal(r.json.session.currentQuestionIndex, 4);
   r = await waitForLiveQuestion(ctx.userA.token, 4);
@@ -530,7 +563,10 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q5Id, selectedOptionIds: ['x'] } });
   await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: q5Id, selectedOptionIds: ['y'] } });
 
-  // next on final question reveals only, keeps leaderboard for host to finish
+  // final question reveals only after its timer ends, then keeps leaderboard for host to finish
+  r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 409);
+  await waitForLivePhase(ctx.userA.token, 'leaderboard');
   r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
   assert.equal(r.status, 200);
   assert.equal(r.json.session.status, 'leaderboard');
