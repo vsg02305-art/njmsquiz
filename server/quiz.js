@@ -677,7 +677,11 @@ export function nextQuestion(session, now = Date.now()) {
     }
     return session;
   }
-  if (session.status === 'question') revealCurrentQuestion(session, now);
+  if (session.status === 'question') {
+    if (!revealCurrentQuestion(session, now) && session.status === 'question') {
+      throw new QuizError('Answers can only be revealed after the question timer ends.', 409);
+    }
+  }
   if (session.status !== 'leaderboard') throw new QuizError('Reveal the current question before moving on.', 409);
   const timeline = ensureTimeline(session);
   const nextIndex = (session.currentTimelineIndex ?? -1) + 1;
