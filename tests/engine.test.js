@@ -277,10 +277,15 @@ test('full session lifecycle: countdown, answers, per-question leaderboard, podi
   );
   assert.throws(() => submitAnswer(session, 'ux', { selectedOptionIds: ['d'] }, 17500), /Join the live quiz/i);
 
-  // the last participant's answer reveals automatically and pops up the per-question leaderboard
+  // the last participant's answer does NOT end the question early; reveal waits for the full timer
   submitAnswer(session, 'ub', { questionId: session.questions[0].id, selectedOptionIds: ['n'] }, 18000);
+  assert.equal(session.status, 'question');
+  assert.equal(revealCurrentQuestion(session, 31999), false);
+  assert.equal(tickSession(session, 31999), false);
+  assert.equal(session.status, 'question');
+  assert.equal(tickSession(session, 32000), true);
   assert.equal(session.status, 'leaderboard');
-  assert.equal(session.phaseEndsAt, 24000);
+  assert.equal(session.phaseEndsAt, 38000);
   const board1 = session.questionResults[session.questions[0].id].cumulativeLeaderboard;
   assert.equal(board1[0].userId, 'ua');
   assert.equal(board1[0].score > 0, true);
@@ -291,31 +296,36 @@ test('full session lifecycle: countdown, answers, per-question leaderboard, podi
   assert.equal(session.questionResults[session.questions[0].id].correctCount, 1);
 
   // leaderboard holds briefly, then the next question's 5-second pre-question countdown starts automatically
-  assert.equal(tickSession(session, 23999), false);
-  assert.equal(tickSession(session, 24000), true);
+  assert.equal(tickSession(session, 37999), false);
+  assert.equal(tickSession(session, 38000), true);
   assert.equal(session.status, 'prequestion');
   assert.equal(session.currentQuestionIndex, 1);
-  assert.equal(session.phaseEndsAt, 29000);
-  assert.equal(tickSession(session, 28999), false);
-  assert.equal(tickSession(session, 29000), true);
+  assert.equal(session.phaseEndsAt, 43000);
+  assert.equal(tickSession(session, 42999), false);
+  assert.equal(tickSession(session, 43000), true);
   assert.equal(session.status, 'question');
-  assert.equal(session.phaseEndsAt, 49000);
+  assert.equal(session.phaseEndsAt, 63000);
 
   // late submissions are rejected
   assert.throws(
-    () => submitAnswer(session, 'ub', { questionId: session.questions[1].id, textAnswer: 'Nag' }, 49001),
+    () => submitAnswer(session, 'ub', { questionId: session.questions[1].id, textAnswer: 'Nag' }, 63001),
     /Time is up/i
   );
 
-  submitAnswer(session, 'ua', { questionId: session.questions[1].id, textAnswer: 'nag' }, 31000);
-  submitAnswer(session, 'ub', { questionId: session.questions[1].id, textAnswer: 'Nag River' }, 32000);
+  submitAnswer(session, 'ua', { questionId: session.questions[1].id, textAnswer: 'nag' }, 45000);
+  submitAnswer(session, 'ub', { questionId: session.questions[1].id, textAnswer: 'Nag River' }, 46000);
 
-  // final question reveals automatically; next is rejected on the final question
+  // even after both players answer, the final question stays open until its timer ends
+  assert.equal(session.status, 'question');
+  assert.equal(revealCurrentQuestion(session, 62999), false);
+  assert.equal(tickSession(session, 63000), true);
   assert.equal(session.status, 'leaderboard');
-  assert.throws(() => nextQuestion(session, 31100), /final question/i);
+  assert.equal(session.phaseEndsAt, 69000);
+  assert.throws(() => nextQuestion(session, 63100), /final question/i);
 
   // once the final leaderboard window ends, the session ends on its own with the podium
-  assert.equal(tickSession(session, 38000), true);
+  assert.equal(tickSession(session, 68999), false);
+  assert.equal(tickSession(session, 69000), true);
   assert.equal(session.status, 'ended');
   assert.ok(Array.isArray(session.finalLeaderboard));
   assert.equal(session.finalLeaderboard[0].userId, 'ua');
@@ -383,14 +393,15 @@ test('submitAnswer validation covers text and choice rules', () => {
     /no longer active/i
   );
   submitAnswer(session, 'ua', { textAnswer: 'Nagpur' }, 6000);
-  revealCurrentQuestion(session, 6000);
-  nextQuestion(session, 6100);
+  assert.equal(revealCurrentQuestion(session, 6000), false);
+  assert.equal(revealCurrentQuestion(session, 20200), true);
+  nextQuestion(session, 20300);
   assert.equal(session.status, 'prequestion');
-  assert.equal(tickSession(session, 11100), true);
+  assert.equal(tickSession(session, 25300), true);
   assert.equal(session.status, 'question');
 
-  assert.throws(() => submitAnswer(session, 'ua', { selectedOptionIds: [] }, 12000), /Select an answer/i);
-  assert.throws(() => submitAnswer(session, 'ua', { selectedOptionIds: ['a', 'b'] }, 12000), /one answer/i);
-  assert.throws(() => submitAnswer(session, 'ua', { selectedOptionIds: ['zzz'] }, 12000), /Invalid answer/i);
-  submitAnswer(session, 'ua', { selectedOptionIds: ['a'] }, 12000);
+  assert.throws(() => submitAnswer(session, 'ua', { selectedOptionIds: [] }, 26000), /Select an answer/i);
+  assert.throws(() => submitAnswer(session, 'ua', { selectedOptionIds: ['a', 'b'] }, 26000), /one answer/i);
+  assert.throws(() => submitAnswer(session, 'ua', { selectedOptionIds: ['zzz'] }, 26000), /Invalid answer/i);
+  submitAnswer(session, 'ua', { selectedOptionIds: ['a'] }, 26000);
 });
