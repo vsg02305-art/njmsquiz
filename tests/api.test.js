@@ -627,129 +627,6 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   assert.equal(r.json.quizzes.length, 0);
 });
 
-test('auto quiz flow: auto reveal, automatic leaderboard, auto next, pause/resume and live ad display', async () => {
-  // create a fresh two-question quiz
-  let r = await call('/api/admin/quizzes', {
-    method: 'POST',
-    token: ctx.adminToken,
-    body: { title: 'Auto Flow Quiz', defaultTimerSeconds: 30, countdownSeconds: 0 }
-  });
-  assert.equal(r.status, 201);
-  const quizId = r.json.quiz.id;
-  const addQuestion = async (body) => {
-    const res = await call(`/api/admin/quizzes/${quizId}/questions`, { method: 'POST', token: ctx.adminToken, body });
-    assert.equal(res.status, 201, JSON.stringify(res.json));
-    return res.json.question;
-  };
-  await addQuestion({
-    type: 'single',
-    text: 'Auto Q1?',
-    options: [{ id: 'a', text: 'Yes' }, { id: 'b', text: 'No' }],
-    correctOptionIds: ['a'],
-    timerSeconds: 30,
-    points: 1000
-  });
-  await addQuestion({
-    type: 'single',
-    text: 'Auto Q2?',
-    options: [{ id: 'a', text: 'One' }, { id: 'b', text: 'Two' }],
-    correctOptionIds: ['b'],
-    timerSeconds: 30,
-    points: 1000
-  });
-
-  r = await call('/api/admin/sessions', { method: 'POST', token: ctx.adminToken, body: { quizId } });
-  assert.equal(r.status, 201);
-  const sessionId = r.json.session.id;
-  assert.equal(r.json.session.autoAdvance, true);
-
-  assert.equal((await call('/api/live/join', { method: 'POST', token: ctx.userA.token })).status, 200);
-  assert.equal((await call('/api/live/join', { method: 'POST', token: ctx.userB.token })).status, 200);
-  r = await call(`/api/admin/sessions/${sessionId}/start`, { method: 'POST', token: ctx.adminToken });
-  assert.equal(r.status, 200);
-  assert.equal(r.json.session.status, 'question');
-
-  r = await call('/api/live/state', { token: ctx.userA.token });
-  const q1Id = r.json.question.id;
-  assert.equal(r.json.question.correctOptionIds, undefined);
-
-  // one of two answered: question stays open, nothing revealed yet
-  await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q1Id, selectedOptionIds: ['a'] } });
-  r = await call('/api/live/state', { token: ctx.userA.token });
-  assert.equal(r.json.phase, 'question');
-  assert.equal(r.json.question.correctOptionIds, undefined);
-
-  // last answer in: answer reveal + leaderboard pop up automatically, without any host action
-  await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: q1Id, selectedOptionIds: ['b'] } });
-  r = await call('/api/live/state', { token: ctx.userA.token });
-  assert.equal(r.json.phase, 'leaderboard');
-  assert.deepEqual(r.json.questionResult.correctOptionIds, ['a']);
-  assert.equal(r.json.questionResult.correctCount, 1);
-  assert.equal(r.json.leaderboard.length, 2);
-  assert.ok(r.json.session.phaseEndsAt > 0);
-
-  // leaderboard holds briefly, then the next question opens on its own
-  await new Promise((resolve) => setTimeout(resolve, 6600));
-  r = await call('/api/live/state', { token: ctx.userA.token });
-  assert.equal(r.json.phase, 'question');
-  assert.equal(r.json.question.index, 1);
-  assert.equal(r.json.question.text, 'Auto Q2?');
-  const q2Id = r.json.question.id;
-
-  // pause: timer freezes, answers are rejected, participants see the paused phase
-  r = await call(`/api/admin/sessions/${sessionId}`, { token: ctx.adminToken });
-  const originalEndsAt = r.json.session.phaseEndsAt;
-  assert.ok(originalEndsAt > 0);
-  r = await call(`/api/admin/sessions/${sessionId}/stop`, { method: 'POST', token: ctx.adminToken });
-  assert.equal(r.status, 200);
-  assert.equal(r.json.session.status, 'stopped');
-  assert.equal(r.json.session.stoppedFromStatus, 'question');
-  const pausedRemainingMs = r.json.session.stoppedRemainingMs;
-  assert.ok(pausedRemainingMs > 0);
-  assert.ok(pausedRemainingMs < 30000, 'the paused timer should keep the remaining time, not the full timer');
-  r = await call('/api/live/state', { token: ctx.userA.token });
-  assert.equal(r.json.phase, 'stopped');
-  r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q2Id, selectedOptionIds: ['b'] } });
-  assert.equal(r.status, 409);
-
-  // resume: continues from the same moment with the remaining time preserved
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  r = await call(`/api/admin/sessions/${sessionId}/start`, { method: 'POST', token: ctx.adminToken });
-  assert.equal(r.status, 200);
-  assert.equal(r.json.session.status, 'question');
-  assert.equal(r.json.session.currentQuestionIndex, 1);
-  assert.ok(r.json.session.phaseEndsAt > 0);
-  const resumedRemainingMs = r.json.session.phaseEndsAt - Date.now();
-  assert.ok(Math.abs(resumedRemainingMs - pausedRemainingMs) < 1200, 'resume must continue from the paused remaining time');
-  assert.ok(originalEndsAt > 0);
-
-  // host can show a live advertisement (image or video) on participants' screens and hide it again
-  r = await call('/api/admin/ads', {
-    method: 'POST',
-    token: ctx.adminToken,
-    body: { title: 'Live Show Banner', imageUrl: 'https://example.com/live-banner.png', durationSeconds: 10 }
-  });
-  assert.equal(r.status, 201);
-  const adId = r.json.ad.id;
-  r = await call(`/api/admin/ads/${adId}/start`, { method: 'POST', token: ctx.adminToken });
-  assert.equal(r.status, 200);
-  r = await call('/api/live/state', { token: ctx.userA.token });
-  assert.equal(r.json.activeAdId, adId);
-  assert.ok(r.json.ads.some((a) => a.id === adId && a.imageUrl === 'https://example.com/live-banner.png'));
-  r = await call('/api/admin/state', { token: ctx.adminToken });
-  assert.equal(r.json.activeAdId, adId);
-  r = await call(`/api/admin/ads/${adId}/stop`, { method: 'POST', token: ctx.adminToken });
-  assert.equal(r.status, 200);
-  r = await call('/api/live/state', { token: ctx.userA.token });
-  assert.equal(r.json.activeAdId, null);
-
-  // cleanup so later tests start from a clean state
-  r = await call(`/api/admin/sessions/${sessionId}/end`, { method: 'POST', token: ctx.adminToken });
-  assert.equal(r.status, 200);
-  assert.equal((await call(`/api/admin/ads/${adId}`, { method: 'DELETE', token: ctx.adminToken })).status, 200);
-  assert.equal((await call(`/api/admin/quizzes/${quizId}`, { method: 'DELETE', token: ctx.adminToken })).status, 200);
-});
-
 test('broadcasts, ads with image upload and live public summary', async () => {
   let r = await call('/api/live/public');
   assert.equal(r.status, 200);
@@ -1034,6 +911,129 @@ test('database tables persist quizzes, users, live sessions and session backups'
     assert.equal(snapshot.id, ctx.sessionId);
   }
   reopened.close();
+});
+
+test('auto quiz flow: auto reveal, automatic leaderboard, auto next, pause/resume and live ad display', async () => {
+  // create a fresh two-question quiz
+  let r = await call('/api/admin/quizzes', {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { title: 'Auto Flow Quiz', defaultTimerSeconds: 30, countdownSeconds: 0 }
+  });
+  assert.equal(r.status, 201);
+  const quizId = r.json.quiz.id;
+  const addQuestion = async (body) => {
+    const res = await call(`/api/admin/quizzes/${quizId}/questions`, { method: 'POST', token: ctx.adminToken, body });
+    assert.equal(res.status, 201, JSON.stringify(res.json));
+    return res.json.question;
+  };
+  await addQuestion({
+    type: 'single',
+    text: 'Auto Q1?',
+    options: [{ id: 'a', text: 'Yes' }, { id: 'b', text: 'No' }],
+    correctOptionIds: ['a'],
+    timerSeconds: 30,
+    points: 1000
+  });
+  await addQuestion({
+    type: 'single',
+    text: 'Auto Q2?',
+    options: [{ id: 'a', text: 'One' }, { id: 'b', text: 'Two' }],
+    correctOptionIds: ['b'],
+    timerSeconds: 30,
+    points: 1000
+  });
+
+  r = await call('/api/admin/sessions', { method: 'POST', token: ctx.adminToken, body: { quizId } });
+  assert.equal(r.status, 201);
+  const sessionId = r.json.session.id;
+  assert.equal(r.json.session.autoAdvance, true);
+
+  assert.equal((await call('/api/live/join', { method: 'POST', token: ctx.userA.token })).status, 200);
+  assert.equal((await call('/api/live/join', { method: 'POST', token: ctx.userB.token })).status, 200);
+  r = await call(`/api/admin/sessions/${sessionId}/start`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.session.status, 'question');
+
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  const q1Id = r.json.question.id;
+  assert.equal(r.json.question.correctOptionIds, undefined);
+
+  // one of two answered: question stays open, nothing revealed yet
+  await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q1Id, selectedOptionIds: ['a'] } });
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.phase, 'question');
+  assert.equal(r.json.question.correctOptionIds, undefined);
+
+  // last answer in: answer reveal + leaderboard pop up automatically, without any host action
+  await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: q1Id, selectedOptionIds: ['b'] } });
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.phase, 'leaderboard');
+  assert.deepEqual(r.json.questionResult.correctOptionIds, ['a']);
+  assert.equal(r.json.questionResult.correctCount, 1);
+  assert.equal(r.json.leaderboard.length, 2);
+  assert.ok(r.json.session.phaseEndsAt > 0);
+
+  // leaderboard holds briefly, then the next question opens on its own
+  await new Promise((resolve) => setTimeout(resolve, 6600));
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.phase, 'question');
+  assert.equal(r.json.question.index, 1);
+  assert.equal(r.json.question.text, 'Auto Q2?');
+  const q2Id = r.json.question.id;
+
+  // pause: timer freezes, answers are rejected, participants see the paused phase
+  r = await call(`/api/admin/sessions/${sessionId}`, { token: ctx.adminToken });
+  const originalEndsAt = r.json.session.phaseEndsAt;
+  assert.ok(originalEndsAt > 0);
+  r = await call(`/api/admin/sessions/${sessionId}/stop`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.session.status, 'stopped');
+  assert.equal(r.json.session.stoppedFromStatus, 'question');
+  const pausedRemainingMs = r.json.session.stoppedRemainingMs;
+  assert.ok(pausedRemainingMs > 0);
+  assert.ok(pausedRemainingMs < 30000, 'the paused timer should keep the remaining time, not the full timer');
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.phase, 'stopped');
+  r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q2Id, selectedOptionIds: ['b'] } });
+  assert.equal(r.status, 409);
+
+  // resume: continues from the same moment with the remaining time preserved
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  r = await call(`/api/admin/sessions/${sessionId}/start`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.session.status, 'question');
+  assert.equal(r.json.session.currentQuestionIndex, 1);
+  assert.ok(r.json.session.phaseEndsAt > 0);
+  const resumedRemainingMs = r.json.session.phaseEndsAt - Date.now();
+  assert.ok(Math.abs(resumedRemainingMs - pausedRemainingMs) < 1200, 'resume must continue from the paused remaining time');
+  assert.ok(originalEndsAt > 0);
+
+  // host can show a live advertisement (image or video) on participants' screens and hide it again
+  r = await call('/api/admin/ads', {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { title: 'Live Show Banner', imageUrl: 'https://example.com/live-banner.png', durationSeconds: 10 }
+  });
+  assert.equal(r.status, 201);
+  const adId = r.json.ad.id;
+  r = await call(`/api/admin/ads/${adId}/start`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.activeAdId, adId);
+  assert.ok(r.json.ads.some((a) => a.id === adId && a.imageUrl === 'https://example.com/live-banner.png'));
+  r = await call('/api/admin/state', { token: ctx.adminToken });
+  assert.equal(r.json.activeAdId, adId);
+  r = await call(`/api/admin/ads/${adId}/stop`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.activeAdId, null);
+
+  // cleanup so later tests start from a clean state
+  r = await call(`/api/admin/sessions/${sessionId}/end`, { method: 'POST', token: ctx.adminToken });
+  assert.equal(r.status, 200);
+  assert.equal((await call(`/api/admin/ads/${adId}`, { method: 'DELETE', token: ctx.adminToken })).status, 200);
+  assert.equal((await call(`/api/admin/quizzes/${quizId}`, { method: 'DELETE', token: ctx.adminToken })).status, 200);
 });
 
 test.after(async () => {
