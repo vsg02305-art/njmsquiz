@@ -1,6 +1,6 @@
 // NJMS Quiz Up — host / admin panel.
 import {
-  api, openStream, getAdminToken, setAdminToken, clearAdminToken, setUnauthorizedHandler
+  api, openStream, getAdminToken, setAdminToken, clearAdminToken, setUnauthorizedHandler, getServerClockOffset
 } from './api.js';
 import {
   esc, icons, toast, openModal, confirmDialog, spinnerBox, emptyBox,
@@ -50,11 +50,11 @@ const VIEW_HINTS = {
 };
 
 const STATUS_PILL = {
-  lobby: 'pill-live', countdown: 'pill-warn', question: 'pill-live',
+  lobby: 'pill-live', countdown: 'pill-warn', prequestion: 'pill-warn', question: 'pill-live',
   leaderboard: 'pill-violet', ended: 'pill-idle'
 };
 const STATUS_LABEL = {
-  lobby: 'Lobby open', countdown: 'Countdown', question: 'Question live',
+  lobby: 'Lobby open', countdown: 'Countdown', prequestion: 'Get ready', question: 'Question live',
   leaderboard: 'Leaderboard', ended: 'Ended'
 };
 
@@ -244,7 +244,7 @@ export function createAdminApp(root) {
   function applyLive(data) {
     if (!data || state.disposed) return;
     state.live = data;
-    state.clockOffset = (typeof data.serverTime === 'number' ? data.serverTime : Date.now()) - Date.now();
+    state.clockOffset = getServerClockOffset();
     const s = data.activeSession || null;
     const sig = s ? `${s.id}|${s.status}` : 'none';
     const sigChanged = sig !== state.liveSig;
@@ -273,11 +273,12 @@ export function createAdminApp(root) {
 
   function tickClock() {
     if (state.disposed || !root.querySelector('#dashView')) return;
-    const now = Date.now() + state.clockOffset;
+    const now = Date.now() + getServerClockOffset();
     const s = state.live?.activeSession;
     const big = root.querySelector('[data-countdown-big]');
     if (big && s && s.phaseEndsAt) {
-      big.textContent = fmtClock(Math.max(0, Math.ceil((s.phaseEndsAt - now) / 1000)));
+      const secs = Math.max(0, Math.ceil((s.phaseEndsAt - now) / 1000));
+      big.textContent = s.status === 'prequestion' ? String(secs) : fmtClock(secs);
     }
     const pill = root.querySelector('[data-countdown-pill]');
     if (pill && s && s.phaseEndsAt) {
@@ -306,8 +307,8 @@ export function createAdminApp(root) {
     }
     pill.className = `pill ${STATUS_PILL[s.status] || 'pill-idle'}`;
     let text = STATUS_LABEL[s.status] || s.status;
-    if (s.status === 'question') text += ` · Q${(s.currentQuestionIndex || 0) + 1}/${s.totalQuestions}`;
-    if (s.status === 'lobby' || s.status === 'countdown' || s.status === 'question') text += ` · ${fmtNum(s.participantCount)} players`;
+    if (s.status === 'question' || s.status === 'prequestion') text += ` · Q${(s.currentQuestionIndex || 0) + 1}/${s.totalQuestions}`;
+    if (s.status === 'lobby' || s.status === 'countdown' || s.status === 'prequestion' || s.status === 'question') text += ` · ${fmtNum(s.participantCount)} players`;
     pill.textContent = text;
   }
 
@@ -672,6 +673,27 @@ export function createAdminApp(root) {
     </section>`;
   }
 
+  function preQuestionStageHtml(s) {
+    const targetNo = (Number.isInteger(s.currentQuestionIndex) ? s.currentQuestionIndex : 0) + 1;
+    return `<section class="card stage">
+      <div class="stage-head">
+        <span class="pill pill-warn">Get ready</span>
+        <span class="pill pill-idle">Question ${fmtNum(targetNo)} of ${fmtNum(s.totalQuestions || 0)}</span>
+      </div>
+      <div class="center">
+        <div class="eyebrow">Next question starts in</div>
+        <div class="big-countdown" data-countdown-big>…</div>
+        <h2 class="stage-title">Get ready for Question ${fmtNum(targetNo)}</h2>
+        <p class="muted">Host and players share the same 5-second countdown. The question opens and the timer starts automatically when it hits zero.</p>
+      </div>
+      <div class="stage-actions">
+        <button class="btn btn-warn" data-act="stop" type="button">${icons.x}<span>Pause quiz</span></button>
+        <button class="btn btn-danger" data-act="end" type="button">${icons.x}<span>End quiz</span></button>
+      </div>
+      <div class="hint">Pause freezes the pre-question countdown; Resume continues from the remaining seconds.</div>
+    </section>`;
+  }
+
   function questionStageHtml(s, q) {
     if (!q) return `<section class="card stage"><div class="muted">Loading question…</div></section>`;
     const timer = (s.phaseEndsAt && s.phaseStartedAt)
@@ -881,6 +903,7 @@ export function createAdminApp(root) {
     else if (s.status === 'countdown') main = countdownStageHtml(s);
     else if (s.status === 'video') main = videoStageHtml(s);
     else if (s.status === 'stopped') main = stoppedStageHtml(s);
+    else if (s.status === 'prequestion') main = preQuestionStageHtml(s);
     else if (s.status === 'question') main = questionStageHtml(s, q);
     else main = leaderboardStageHtml(s, q);
     el.innerHTML = `

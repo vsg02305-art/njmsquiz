@@ -1,6 +1,6 @@
 // NJMS Quiz Up — participant app (landing, auth, live play, leaderboard, history, profile).
 import {
-  api, getUserToken, setUserToken, getCachedUser, setCachedUser, clearUserToken, openStream
+  api, getUserToken, setUserToken, getCachedUser, setCachedUser, clearUserToken, openStream, getServerClockOffset
 } from './api.js';
 import {
   esc, icons, initials, fullName, fmtNum, fmtDate, fmtDateTime, fmtResponseMs,
@@ -59,11 +59,11 @@ function untilText(ts, nowMs) {
 function phaseLabel(phase) {
   return ({
     idle: 'No quiz scheduled', join: 'Join now', lobby: 'Waiting to start', countdown: 'Starting soon',
-    question: 'Question live', leaderboard: 'Leaderboard live', ended: 'Quiz finished'
+    prequestion: 'Get ready', question: 'Question live', leaderboard: 'Leaderboard live', ended: 'Quiz finished'
   })[phase] || 'Live';
 }
 function phasePill(phase) {
-  if (phase === 'question' || phase === 'countdown' || phase === 'leaderboard' || phase === 'lobby') {
+  if (phase === 'question' || phase === 'countdown' || phase === 'prequestion' || phase === 'leaderboard' || phase === 'lobby') {
     return `<span class="pill pill-live"><span class="online-dot"></span>${esc(phaseLabel(phase))}</span>`;
   }
   if (phase === 'join') return `<span class="pill pill-success">${esc(phaseLabel(phase))}</span>`;
@@ -111,7 +111,7 @@ export function createUserApp(root) {
     return path.startsWith('/') ? path : `/${path}`;
   }
   function go(path) { location.hash = `#${path}`; }
-  function now() { return Date.now() + state.offset; }
+  function now() { return Date.now() + getServerClockOffset(); }
   function needsAuth(path) {
     return path === '/play' || path === '/history' || path.startsWith('/history/') || path === '/profile';
   }
@@ -227,7 +227,7 @@ export function createUserApp(root) {
       const data = await api.get('/api/live/state');
       state.live = data;
       applyBrandLogo();
-      state.offset = (Number(data.serverTime) || Date.now()) - Date.now();
+      state.offset = getServerClockOffset();
       if (Array.isArray(data.notifications)) applyNotifications({ notifications: data.notifications, serverTime: data.serverTime });
       return data;
     } catch (e) {
@@ -283,7 +283,7 @@ export function createUserApp(root) {
     syncBackgroundMusic();
     applyBrandLogo();
     syncLiveAd(next);
-    state.offset = (Number(next.serverTime) || Date.now()) - Date.now();
+    state.offset = getServerClockOffset();
     if (Array.isArray(next.notifications)) applyNotifications({ notifications: next.notifications, serverTime: next.serverTime });
     const liveOn = Boolean(next.session && next.phase !== 'ended' && next.phase !== 'idle');
     const dot = root.querySelector('[data-nav-live-dot]');
@@ -568,7 +568,7 @@ export function createUserApp(root) {
   function applyNotifications(data) {
     if (!data || state.destroyed) return;
     const list = Array.isArray(data.notifications) ? data.notifications : [];
-    if (data.serverTime) state.offset = (Number(data.serverTime) || Date.now()) - Date.now();
+    if (data.serverTime) state.offset = getServerClockOffset();
     state.notifications = list.filter((n) => n && n.active !== false);
     state.seenNotes = state.seenNotes || new Set();
     for (const n of state.notifications) {
@@ -1146,6 +1146,7 @@ export function createUserApp(root) {
     if (live.phase === 'join') return `join|${s.id}|${s.participantCount}|${s.onlineCount}|${s.status}`;
     if (live.phase === 'lobby') return `lobby|${s.id}|${s.participantCount}|${s.onlineCount}|${s.totalQuestions}`;
     if (live.phase === 'countdown') return `cd|${s.id}|${s.phaseEndsAt}|${s.participantCount}`;
+    if (live.phase === 'prequestion') return `pre|${s.id}|${s.phaseEndsAt || 0}|${s.currentQuestionIndex || 0}`;
     if (live.phase === 'video') return `video|${s.id}|${s.currentTimelineIndex ?? -1}|${s.phaseEndsAt || 0}|${(s.currentTimelineSegment || {}).url || ''}`;
     if (live.phase === 'stopped') return `stop|${s.id}|${s.stoppedAt || 0}`;
     if (live.phase === 'question') return `q|${s.id}|${s.currentQuestionIndex}|${live.question ? live.question.id : ''}|${live.myAnswerSubmitted ? 1 : 0}`;
@@ -1190,8 +1191,8 @@ export function createUserApp(root) {
     const currentNo = live.phase === 'ended'
       ? totalQ
       : Math.min(totalQ, Math.max(1, Number((live.question && live.question.index != null ? live.question.index : s.currentQuestionIndex) || 0) + 1));
-    const progressPct = live.phase === 'ended' ? 100 : ['question', 'leaderboard'].includes(live.phase) ? Math.round((Math.max(0, currentNo - 1) / totalQ) * 100) : 0;
-    const phaseText = live.phase === 'ended' ? 'Quiz finished' : ['question', 'leaderboard'].includes(live.phase) ? `Question ${fmtNum(currentNo + (live.phase === 'leaderboard' ? 0 : 1))} of ${fmtNum(totalQ)}` : 'Waiting for the host';
+    const progressPct = live.phase === 'ended' ? 100 : ['prequestion', 'question', 'leaderboard'].includes(live.phase) ? Math.round((Math.max(0, currentNo - 1) / totalQ) * 100) : 0;
+    const phaseText = live.phase === 'ended' ? 'Quiz finished' : live.phase === 'prequestion' ? `Question ${fmtNum(currentNo)} of ${fmtNum(totalQ)} starts soon` : ['question', 'leaderboard'].includes(live.phase) ? `Question ${fmtNum(currentNo + (live.phase === 'leaderboard' ? 0 : 1))} of ${fmtNum(totalQ)}` : 'Waiting for the host';
     const head = `
       <div class="quiz-stage-bar">
         <div class="quiz-top between">
@@ -1289,6 +1290,22 @@ export function createUserApp(root) {
         </div>
         ${adSlotHtml(live.ads)}
       </div>`);
+      return;
+    }
+
+    if (live.phase === 'prequestion') {
+      const targetNo = (Number.isInteger(s.currentQuestionIndex) ? s.currentQuestionIndex : 0) + 1;
+      setView(`<div data-play-key="${esc(key)}">${head}
+        <div class="card elevated mt-16 center">
+          <div class="eyebrow">Next question starts in</div>
+          <div class="big-countdown" data-countdown-big data-val="">…</div>
+          <h2 class="stage-title">Get ready for Question ${fmtNum(targetNo)} of ${fmtNum(s.totalQuestions || 0)}</h2>
+          <div class="muted">The question opens and the timer starts automatically when the countdown hits zero.</div>
+        </div>
+        ${adSlotHtml(live.ads)}
+      </div>`);
+      const cd = view().querySelector('[data-countdown-big]');
+      if (cd) updateCountdown(cd);
       return;
     }
 
