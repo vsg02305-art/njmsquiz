@@ -282,6 +282,7 @@ export function createUserApp(root) {
     state.live = next;
     syncBackgroundMusic();
     applyBrandLogo();
+    syncLiveAd(next);
     state.offset = (Number(next.serverTime) || Date.now()) - Date.now();
     if (Array.isArray(next.notifications)) applyNotifications({ notifications: next.notifications, serverTime: next.serverTime });
     const liveOn = Boolean(next.session && next.phase !== 'ended' && next.phase !== 'idle');
@@ -369,6 +370,7 @@ export function createUserApp(root) {
     }
     updateAdSlot();
     updateAdRails();
+    if (state.live) syncLiveAd(state.live);
     updateNotificationTimers();
   }
   function updateQuestionTimer(fill) {
@@ -441,6 +443,41 @@ export function createUserApp(root) {
       <div class="ad-rail-media">${adMediaHtml(ad)}</div>
       <div class="ad-rail-title">${esc(ad.title || '')}</div>
     </div>`;
+  }
+  function syncLiveAd(live) {
+    const existing = document.querySelector('[data-live-ad-overlay]');
+    const adId = currentPath() === '/play' && live && live.activeAdId ? live.activeAdId : null;
+    if (state.liveAdDismissed && state.liveAdDismissed !== adId) state.liveAdDismissed = '';
+    const ad = adId ? ((live.ads || []).find((a) => a.id === adId) || (live.ads || []).find((a) => a.isFeatured)) : null;
+    if (!ad || state.liveAdDismissed === ad.id) {
+      if (existing) existing.remove();
+      state.liveAdShown = '';
+      return;
+    }
+    if (state.liveAdShown === ad.id && existing) return;
+    if (existing) existing.remove();
+    state.liveAdShown = ad.id;
+    const isVideo = ad.mediaType === 'video';
+    const wrap = document.createElement('div');
+    wrap.className = 'live-ad-overlay';
+    wrap.setAttribute('data-live-ad-overlay', '');
+    wrap.setAttribute('role', 'complementary');
+    wrap.setAttribute('aria-label', 'Live advertisement');
+    wrap.innerHTML = `<div class="live-ad-card">
+        <div class="live-ad-head">
+          <span class="pill pill-live"><span class="online-dot"></span> Live ad</span>
+          <span class="live-ad-title">${esc(ad.title || 'Advertisement')}</span>
+          <button class="live-ad-close" type="button" aria-label="Hide advertisement">✕</button>
+        </div>
+        <div class="live-ad-media">${isVideo
+          ? `<video src="${esc(ad.url)}" autoplay muted loop playsinline preload="auto"></video>`
+          : `<img src="${esc(ad.url)}" alt="${esc(ad.title || 'Advertisement')}" />`}</div>
+      </div>`;
+    wrap.querySelector('.live-ad-close')?.addEventListener('click', () => {
+      state.liveAdDismissed = ad.id;
+      wrap.remove();
+    });
+    document.body.appendChild(wrap);
   }
   function adSlotHtml(ads) {
     if (!ads || !ads.length) return '';
@@ -1248,7 +1285,7 @@ export function createUserApp(root) {
         <div class="card elevated mt-16 center">
           <div class="eyebrow">Quiz paused</div>
           <div class="bold" style="font-size:1.25rem">The host has paused the quiz</div>
-          <div class="muted mt-8">Sit tight — the screen will continue automatically when the quiz resumes.</div>
+          <div class="muted mt-8">The timer is frozen. Sit tight — the screen continues exactly where it stopped when the host resumes.</div>
         </div>
         ${adSlotHtml(live.ads)}
       </div>`);
@@ -1514,7 +1551,7 @@ export function createUserApp(root) {
       ${reveal}
       ${perQCard}
       ${overall ? `<div class="mt-16">${overall}</div>` : ''}
-      <div class="hint mt-16 center">${live.hasNextQuestion ? 'The host will open the next question soon — stay on this screen.' : 'Last question done. Waiting for the host to publish final results…'}</div>
+      <div class="hint mt-16 center">${live.hasNextQuestion ? 'The next question opens automatically in a few seconds — stay on this screen.' : 'Last question done. Final results publish automatically in a few seconds…'}</div>
       ${adSlotHtml(live.ads)}
     </div>`);
   }
