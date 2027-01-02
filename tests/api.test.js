@@ -965,12 +965,12 @@ test('database tables persist quizzes, users, live sessions and session backups'
   reopened.close();
 });
 
-test('auto quiz flow: auto reveal, automatic leaderboard, auto next, pause/resume and live ad display', async () => {
+test('auto quiz flow: timer-gated auto reveal, automatic leaderboard, auto next, pause/resume and live ad display', async () => {
   // create a fresh two-question quiz
   let r = await call('/api/admin/quizzes', {
     method: 'POST',
     token: ctx.adminToken,
-    body: { title: 'Auto Flow Quiz', defaultTimerSeconds: 30, countdownSeconds: 0 }
+    body: { title: 'Auto Flow Quiz', defaultTimerSeconds: 5, countdownSeconds: 0 }
   });
   assert.equal(r.status, 201);
   const quizId = r.json.quiz.id;
@@ -984,7 +984,7 @@ test('auto quiz flow: auto reveal, automatic leaderboard, auto next, pause/resum
     text: 'Auto Q1?',
     options: [{ id: 'a', text: 'Yes' }, { id: 'b', text: 'No' }],
     correctOptionIds: ['a'],
-    timerSeconds: 30,
+    timerSeconds: 5,
     points: 1000
   });
   await addQuestion({
@@ -992,7 +992,7 @@ test('auto quiz flow: auto reveal, automatic leaderboard, auto next, pause/resum
     text: 'Auto Q2?',
     options: [{ id: 'a', text: 'One' }, { id: 'b', text: 'Two' }],
     correctOptionIds: ['b'],
-    timerSeconds: 30,
+    timerSeconds: 5,
     points: 1000
   });
 
@@ -1017,10 +1017,12 @@ test('auto quiz flow: auto reveal, automatic leaderboard, auto next, pause/resum
   assert.equal(r.json.phase, 'question');
   assert.equal(r.json.question.correctOptionIds, undefined);
 
-  // last answer in: answer reveal + leaderboard pop up automatically, without any host action
+  // last answer in: question stays open until its full timer ends, then reveals automatically without a host action
   await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: q1Id, selectedOptionIds: ['b'] } });
   r = await call('/api/live/state', { token: ctx.userA.token });
-  assert.equal(r.json.phase, 'leaderboard');
+  assert.equal(r.json.phase, 'question');
+  assert.equal(r.json.question.correctOptionIds, undefined);
+  r = await waitForLivePhase(ctx.userA.token, 'leaderboard');
   assert.deepEqual(r.json.questionResult.correctOptionIds, ['a']);
   assert.equal(r.json.questionResult.correctCount, 1);
   assert.equal(r.json.leaderboard.length, 2);
@@ -1045,7 +1047,7 @@ test('auto quiz flow: auto reveal, automatic leaderboard, auto next, pause/resum
   assert.equal(r.json.session.stoppedFromStatus, 'question');
   const pausedRemainingMs = r.json.session.stoppedRemainingMs;
   assert.ok(pausedRemainingMs > 0);
-  assert.ok(pausedRemainingMs < 30000, 'the paused timer should keep the remaining time, not the full timer');
+  assert.ok(pausedRemainingMs < 5000, 'the paused timer should keep the remaining time, not the full timer');
   r = await call('/api/live/state', { token: ctx.userA.token });
   assert.equal(r.json.phase, 'stopped');
   r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q2Id, selectedOptionIds: ['b'] } });
