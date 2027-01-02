@@ -377,5 +377,3 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   .live-ad-overlay { left: 8px; right: 8px; bottom: 8px; }
   .live-ad-media, .live-ad-media img, .live-ad-media video { max-height: 160px; }
 }
-@@EOF
-sed -i 's/^@@$//' public/game-ui.css; tail -8 public/game-ui.css; echo ===TESTS; grep -n "node:test\|^test(\|^describe(\|import " tests/api.test.js | head -60
