@@ -227,6 +227,9 @@ export function scoreResponse(question, response, elapsedMs, timerSeconds) {
   return { fraction, correct: fraction >= 1, points, elapsedMs: elapsed };
 }
 
+// How long the leaderboard stays on screen before the next question opens automatically.
+const AUTO_LEADERBOARD_MS = 6000;
+
 export function buildDefaultTimeline(questions = []) {
   return questions.map((q) => ({
     id: `seg_q_${q.id}`,
@@ -310,6 +313,8 @@ export function createSession(quiz, now = Date.now()) {
     title: quiz.title,
     description: quiz.description || '',
     status: 'lobby',
+    autoAdvance: true,
+    stoppedRemainingMs: null,
     currentQuestionIndex: -1,
     currentTimelineIndex: -1,
     phaseStartedAt: null,
@@ -419,9 +424,14 @@ export function startSession(session, now = Date.now()) {
   session.stoppedAt = null;
   session.stoppedFromStatus = null;
   session.phaseStartedAt = now;
-  if (resumed && resumeStatus === 'leaderboard' && session.currentTimelineIndex >= 0) {
+  if (resumed && resumeStatus && ['question', 'leaderboard', 'video', 'countdown'].includes(resumeStatus)) {
+    session.status = resumeStatus;
+    const remaining = Math.max(0, session.stoppedRemainingMs ?? 0);
+    session.stoppedRemainingMs = null;
+    session.phaseEndsAt = now + (resumeStatus === 'leaderboard' && remaining <= 0 && session.autoAdvance !== false ? AUTO_LEADERBOARD_MS : remaining);
+  } else if (resumed && resumeStatus === 'leaderboard' && session.currentTimelineIndex >= 0) {
     session.status = 'leaderboard';
-    session.phaseEndsAt = null;
+    session.phaseEndsAt = session.autoAdvance !== false ? now + AUTO_LEADERBOARD_MS : null;
   } else if (!resumed && session.countdownSeconds > 0) {
     session.status = 'countdown';
     session.phaseEndsAt = now + session.countdownSeconds * 1000;
@@ -442,6 +452,7 @@ export function stopSession(session, now = Date.now()) {
   if (session.status === 'stopped') return session;
   if (session.status !== 'lobby') {
     session.stoppedFromStatus = session.status;
+    session.stoppedRemainingMs = session.phaseEndsAt ? Math.max(0, session.phaseEndsAt - now) : null;
     session.stoppedAt = now;
     session.status = 'stopped';
     session.phaseEndsAt = null;
@@ -450,8 +461,22 @@ export function stopSession(session, now = Date.now()) {
   return session;
 }
 
+export function allAnswered(session) {
+  if (!session) return false;
+  const q = session.questions[session.currentQuestionIndex];
+  if (!q || !session.participants.length) return false;
+  const answers = session.answers?.[q.id] || {};
+  return session.participants.every((p) => answers[p.userId] && !answers[p.userId].unanswered);
+}
+
 export function tickSession(session, now = Date.now()) {
-  if (!session || !session.phaseEndsAt) return false;
+  if (!session || session.status === 'ended' || session.status === 'stopped') return false;
+  // Everyone has answered: reveal automatically without waiting for the timer.
+  if (session.status === 'question' && session.autoAdvance !== false && allAnswered(session)) {
+    revealCurrentQuestion(session, now);
+    return true;
+  }
+  if (!session.phaseEndsAt) return false;
   if (now < session.phaseEndsAt) return false;
   if (session.status === 'countdown') {
     if (!advanceTimeline(session, 0, now)) endSession(session, now);
@@ -459,6 +484,11 @@ export function tickSession(session, now = Date.now()) {
   }
   if (session.status === 'question') {
     revealCurrentQuestion(session, now);
+    return true;
+  }
+  if (session.status === 'leaderboard') {
+    const nextIndex = (session.currentTimelineIndex ?? -1) + 1;
+    if (!advanceTimeline(session, nextIndex, now)) endSession(session, now);
     return true;
   }
   if (session.status === 'video') {
@@ -520,6 +550,9 @@ export function submitAnswer(session, userId, payload, now = Date.now()) {
     unanswered: false
   };
   session.answers[q.id][userId] = record;
+  if (session.autoAdvance !== false && allAnswered(session)) {
+    revealCurrentQuestion(session, now);
+  }
   return { answer: record, question: q };
 }
 
@@ -619,7 +652,7 @@ export function revealCurrentQuestion(session, now = Date.now()) {
   };
   session.status = 'leaderboard';
   session.phaseStartedAt = now;
-  session.phaseEndsAt = null;
+  session.phaseEndsAt = session.autoAdvance !== false ? now + AUTO_LEADERBOARD_MS : null;
   return true;
 }
 
