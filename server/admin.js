@@ -1098,6 +1098,11 @@ export function registerAdminApi(app) {
         res.json({ session: adminSessionDetail(session, db) });
         return;
       }
+      if (session.status === 'leaderboard') {
+        // Already revealed automatically (all answered or timer ended): stay on the leaderboard.
+        res.json({ session: adminSessionDetail(session, db) });
+        return;
+      }
       if (!revealCurrentQuestion(session, now)) {
         throw new ApiError('Revealing answers is only available while a question is open.', 409);
       }

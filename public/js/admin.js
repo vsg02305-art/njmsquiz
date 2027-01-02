@@ -1124,7 +1124,8 @@ export function createAdminApp(root) {
           state.lastLiveKey = liveKey();
         }
         if (d.message) toast(d.message, 'info');
-        else if (act === 'start') toast('Quiz started.', 'success');
+        else if (act === 'start') toast(s.status === 'stopped' ? 'Quiz resumed — picks up exactly where it was paused.' : 'Quiz started.', 'success');
+        else if (act === 'stop') toast('Quiz paused — the timer is frozen for everyone.', 'info');
         else if (act === 'reveal') toast('Answer revealed — leaderboard is live.', 'success');
         else if (act === 'next') toast('Next question is live.', 'success');
         else if (act === 'end') { toast('Quiz ended. Final results published.', 'success'); state.sessions = null; }
