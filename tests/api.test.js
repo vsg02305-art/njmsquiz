@@ -39,6 +39,19 @@ async function call(pathname, { method = 'GET', body, token } = {}) {
   return { status: res.status, json, text, headers: res.headers };
 }
 
+async function waitForLiveQuestion(token, index, timeoutMs = 9000) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    last = await call('/api/live/state', { token });
+    if (last.json && last.json.phase === 'question' && (index == null || last.json.question.index === index)) {
+      return last;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Timed out waiting for question ${index}: ${JSON.stringify(last && last.json)}`);
+}
+
 async function registerUser({ name, surname, tehsil, mobile }) {
   const request = await call('/api/auth/otp/request', {
     method: 'POST',
@@ -398,15 +411,16 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { selectedOptionIds: ['a'] } });
   assert.equal(r.status, 409);
 
-  // start: countdown is 0 so Q1 opens immediately
+  // start: countdown is 0, then Q1 opens after the 5-second pre-question countdown
   const adminSetStart = await call(`/api/admin/sessions/${ctx.sessionId}/start`, { method: 'POST', token: ctx.adminToken });
   assert.equal(adminSetStart.status, 200);
-  assert.equal(adminSetStart.json.session.status, 'question');
+  assert.equal(adminSetStart.json.session.status, 'prequestion');
   assert.equal(adminSetStart.json.session.currentQuestionIndex, 0);
-  assert.deepEqual(adminSetStart.json.session.currentQuestion.correctOptionIds, ['a']);
+  const adminQ1 = await call(`/api/admin/sessions/${ctx.sessionId}`, { token: ctx.adminToken });
+  assert.equal(adminQ1.json.session.currentQuestion, null);
 
   // users see question 1 WITHOUT answers
-  r = await call('/api/live/state', { token: ctx.userA.token });
+  r = await waitForLiveQuestion(ctx.userA.token, 0);
   assert.equal(r.json.phase, 'question');
   assert.equal(r.json.question.index, 0);
   assert.equal(r.json.question.text, 'Which river flows through Nagpur?');
@@ -463,7 +477,8 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
   assert.equal(r.status, 200);
   assert.equal(r.json.session.currentQuestionIndex, 1);
-  r = await call('/api/live/state', { token: ctx.userA.token });
+  assert.equal(r.json.session.status, 'prequestion');
+  r = await waitForLiveQuestion(ctx.userA.token, 1);
   assert.equal(r.json.phase, 'question');
   assert.equal(r.json.question.type, 'multiple');
   const q2Id = r.json.question.id;
@@ -472,14 +487,14 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   r = await call('/api/live/answer', { method: 'POST', token: ctx.userB.token, body: { questionId: q2Id, selectedOptionIds: ['m1', 'm3'] } });
   assert.equal(r.status, 200);
 
-  // next while open: reveals Q2 and moves to Q3
+  // next while open: reveals Q2 and moves to Q3's pre-question countdown
   r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
   assert.equal(r.status, 200);
   assert.equal(r.json.session.currentQuestionIndex, 2);
-  assert.equal(r.json.session.status, 'question');
+  assert.equal(r.json.session.status, 'prequestion');
 
   // Q3 true/false: only A answers
-  r = await call('/api/live/state', { token: ctx.userA.token });
+  r = await waitForLiveQuestion(ctx.userA.token, 2);
   const q3Id = r.json.question.id;
   r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q3Id, selectedOptionIds: ['f'] } });
   assert.equal(r.status, 200);
@@ -494,7 +509,7 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   // Q4 text answer with accepted alternate
   r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
   assert.equal(r.json.session.currentQuestionIndex, 3);
-  r = await call('/api/live/state', { token: ctx.userA.token });
+  r = await waitForLiveQuestion(ctx.userA.token, 3);
   assert.equal(r.json.question.type, 'text');
   const q4Id = r.json.question.id;
   r = await call('/api/live/answer', { method: 'POST', token: ctx.userA.token, body: { questionId: q4Id, textAnswer: 'nagpur' } });
@@ -507,7 +522,7 @@ test('live session: join, questions, answers, live leaderboard, final podium and
   // move to Q5 (image)
   r = await call(`/api/admin/sessions/${ctx.sessionId}/next`, { method: 'POST', token: ctx.adminToken });
   assert.equal(r.json.session.currentQuestionIndex, 4);
-  r = await call('/api/live/state', { token: ctx.userA.token });
+  r = await waitForLiveQuestion(ctx.userA.token, 4);
   assert.equal(r.json.question.type, 'image');
   assert.equal(r.json.question.mediaUrl, '/uploads/image_demo.png');
   const q5Id = r.json.question.id;
@@ -953,9 +968,9 @@ test('auto quiz flow: auto reveal, automatic leaderboard, auto next, pause/resum
   assert.equal((await call('/api/live/join', { method: 'POST', token: ctx.userB.token })).status, 200);
   r = await call(`/api/admin/sessions/${sessionId}/start`, { method: 'POST', token: ctx.adminToken });
   assert.equal(r.status, 200);
-  assert.equal(r.json.session.status, 'question');
+  assert.equal(r.json.session.status, 'prequestion');
 
-  r = await call('/api/live/state', { token: ctx.userA.token });
+  r = await waitForLiveQuestion(ctx.userA.token, 0);
   const q1Id = r.json.question.id;
   assert.equal(r.json.question.correctOptionIds, undefined);
 
@@ -974,10 +989,11 @@ test('auto quiz flow: auto reveal, automatic leaderboard, auto next, pause/resum
   assert.equal(r.json.leaderboard.length, 2);
   assert.ok(r.json.session.phaseEndsAt > 0);
 
-  // leaderboard holds briefly, then the next question opens on its own
+  // leaderboard holds briefly, then the next question's pre-question countdown starts on its own
   await new Promise((resolve) => setTimeout(resolve, 6600));
   r = await call('/api/live/state', { token: ctx.userA.token });
-  assert.equal(r.json.phase, 'question');
+  assert.equal(r.json.phase, 'prequestion');
+  r = await waitForLiveQuestion(ctx.userA.token, 1);
   assert.equal(r.json.question.index, 1);
   assert.equal(r.json.question.text, 'Auto Q2?');
   const q2Id = r.json.question.id;
