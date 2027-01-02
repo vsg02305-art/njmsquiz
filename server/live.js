@@ -466,9 +466,8 @@ export function tickOnce(now = Date.now()) {
   const db = store.db();
   let changed = false;
   for (const session of db.sessions) {
-    if (session.status === 'countdown' || session.status === 'question') {
-      if (tickSession(session, now)) changed = true;
-    }
+    if (session.status === 'ended' || session.status === 'lobby' || session.status === 'stopped') continue;
+    if (tickSession(session, now)) changed = true;
   }
   if (changed) {
     store.markDirty();

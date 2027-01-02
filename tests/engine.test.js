@@ -264,8 +264,7 @@ test('full session lifecycle: countdown, answers, per-question leaderboard, podi
   const pub = publicQuestion(session.questions[0], { revealed: false });
   assert.equal(pub.correctOptionIds, undefined);
 
-  // user B answers wrong, user A answers right but slower
-  submitAnswer(session, 'ub', { questionId: session.questions[0].id, selectedOptionIds: ['n'] }, 12000);
+  // user A answers right, duplicate and non-participant submissions are rejected while the question is open
   submitAnswer(session, 'ua', { questionId: session.questions[0].id, selectedOptionIds: ['d'] }, 17000);
   assert.throws(
     () => submitAnswer(session, 'ua', { selectedOptionIds: ['d'] }, 17500),
@@ -273,9 +272,10 @@ test('full session lifecycle: countdown, answers, per-question leaderboard, podi
   );
   assert.throws(() => submitAnswer(session, 'ux', { selectedOptionIds: ['d'] }, 17500), /Join the live quiz/i);
 
-  // deadline auto-reveals and creates the per-question leaderboard
-  assert.equal(tickSession(session, 27000), true);
+  // the last participant's answer reveals automatically and pops up the per-question leaderboard
+  submitAnswer(session, 'ub', { questionId: session.questions[0].id, selectedOptionIds: ['n'] }, 18000);
   assert.equal(session.status, 'leaderboard');
+  assert.equal(session.phaseEndsAt, 24000);
   const board1 = session.questionResults[session.questions[0].id].cumulativeLeaderboard;
   assert.equal(board1[0].userId, 'ua');
   assert.equal(board1[0].score > 0, true);
@@ -285,26 +285,28 @@ test('full session lifecycle: countdown, answers, per-question leaderboard, podi
   assert.equal(session.questionResults[session.questions[0].id].answeredCount, 2);
   assert.equal(session.questionResults[session.questions[0].id].correctCount, 1);
 
-  // move to question 2
-  nextQuestion(session, 30000);
+  // leaderboard holds briefly, then the next question opens automatically
+  assert.equal(tickSession(session, 23999), false);
+  assert.equal(tickSession(session, 24000), true);
   assert.equal(session.status, 'question');
   assert.equal(session.currentQuestionIndex, 1);
-  assert.equal(session.phaseEndsAt, 50000);
+  assert.equal(session.phaseEndsAt, 44000);
 
   // late submissions are rejected
   assert.throws(
-    () => submitAnswer(session, 'ub', { questionId: session.questions[1].id, textAnswer: 'Nag' }, 50001),
+    () => submitAnswer(session, 'ub', { questionId: session.questions[1].id, textAnswer: 'Nag' }, 44001),
     /Time is up/i
   );
 
   submitAnswer(session, 'ua', { questionId: session.questions[1].id, textAnswer: 'nag' }, 31000);
   submitAnswer(session, 'ub', { questionId: session.questions[1].id, textAnswer: 'Nag River' }, 32000);
 
-  revealCurrentQuestion(session, 31000);
+  // final question reveals automatically; next is rejected on the final question
   assert.equal(session.status, 'leaderboard');
   assert.throws(() => nextQuestion(session, 31100), /final question/i);
 
-  endSession(session, 32000);
+  // once the final leaderboard window ends, the session ends on its own with the podium
+  assert.equal(tickSession(session, 38000), true);
   assert.equal(session.status, 'ended');
   assert.ok(Array.isArray(session.finalLeaderboard));
   assert.equal(session.finalLeaderboard[0].userId, 'ua');
@@ -329,7 +331,9 @@ test('unanswered participants score zero and are recorded when question is revea
   startSession(session, 200);
   assert.equal(session.status, 'question');
   submitAnswer(session, 'ua', { selectedOptionIds: ['f'] }, 5200);
-  revealCurrentQuestion(session, 15200);
+  // deadline auto-reveals even when a participant never answered
+  assert.equal(tickSession(session, 15200), true);
+  assert.equal(session.status, 'leaderboard');
   const result = session.questionResults[session.questions[0].id];
   assert.equal(result.answeredCount, 1);
   assert.equal(result.correctCount, 1);
