@@ -1104,7 +1104,7 @@ export function registerAdminApi(app) {
         return;
       }
       if (!revealCurrentQuestion(session, now)) {
-        throw new ApiError('Revealing answers is only available while a question is open.', 409);
+        throw new ApiError('Answers can only be revealed after the question timer ends.', 409);
       }
       store.markDirty();
       schedulePush();
