@@ -351,11 +351,14 @@ export function createUserApp(root) {
   /* ---------------------------------- ticker ---------------------------------- */
   function startTicker() {
     if (state.tickTimer) return;
-    state.tickTimer = setInterval(tick, 250);
+    state.tickTimer = setInterval(tick, 100);
   }
   function tick() {
     const v = view();
     if (!v) return;
+    // Paint any live countdown first so a faster clock tick cannot delay it.
+    const bigCd = v.querySelector('[data-countdown-big]');
+    if (bigCd) updateCountdown(bigCd);
     const fill = v.querySelector('[data-timer-fill]');
     if (fill) updateQuestionTimer(fill);
     const cd = v.querySelector('[data-countdown-big]');
@@ -397,8 +400,10 @@ export function createUserApp(root) {
   }
   function updateCountdown(cd) {
     const s = state.live && state.live.session;
-    if (!s || !s.phaseEndsAt) return;
-    const secs = Math.max(0, Math.ceil((s.phaseEndsAt - now()) / 1000));
+    const endsAt = Number(cd.dataset.endsAt) || Number(s && s.phaseEndsAt) || 0;
+    if (!endsAt) return;
+    const remainMs = Math.max(0, endsAt - now());
+    const secs = Math.ceil(remainMs / 1000);
     const val = secs > 0 ? String(secs) : 'GO!';
     if (cd.dataset.val === val) return;
     cd.dataset.val = val;
@@ -1266,7 +1271,7 @@ export function createUserApp(root) {
       setView(`<div data-play-key="${esc(key)}">${head}
         <div class="card elevated mt-16 center">
           <div class="eyebrow">Get ready — quiz starts in</div>
-          <div class="big-countdown" data-countdown-big data-val="">…</div>
+          <div class="big-countdown" data-countdown-big data-ends-at="${s.phaseEndsAt || ''}" data-val="" aria-live="polite">…</div>
           <div class="muted">${fmtNum(s.participantCount)} players are ready. First question opens when the countdown hits zero.</div>
         </div>
         ${adSlotHtml(live.ads)}
@@ -1298,7 +1303,7 @@ export function createUserApp(root) {
       setView(`<div data-play-key="${esc(key)}">${head}
         <div class="card elevated mt-16 center">
           <div class="eyebrow">Next question starts in</div>
-          <div class="big-countdown" data-countdown-big data-val="">…</div>
+          <div class="big-countdown" data-countdown-big data-ends-at="${s.phaseEndsAt || ''}" data-val="" aria-live="polite">…</div>
           <h2 class="stage-title">Get ready for Question ${fmtNum(targetNo)} of ${fmtNum(s.totalQuestions || 0)}</h2>
           <div class="muted">The question opens and the timer starts automatically when the countdown hits zero.</div>
         </div>
