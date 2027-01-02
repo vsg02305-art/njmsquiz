@@ -486,12 +486,7 @@ export function allAnswered(session) {
 
 export function tickSession(session, now = Date.now()) {
   if (!session || session.status === 'ended' || session.status === 'stopped') return false;
-  // Everyone has answered: reveal automatically without waiting for the timer.
-  if (session.status === 'question' && session.autoAdvance !== false && allAnswered(session)) {
-    revealCurrentQuestion(session, now);
-    return true;
-  }
-  if (!session.phaseEndsAt) return false;
+    if (!session.phaseEndsAt) return false;
   if (now < session.phaseEndsAt) return false;
   if (session.status === 'countdown') {
     if (!advanceTimeline(session, 0, now)) endSession(session, now);
@@ -569,9 +564,6 @@ export function submitAnswer(session, userId, payload, now = Date.now()) {
     unanswered: false
   };
   session.answers[q.id][userId] = record;
-  if (session.autoAdvance !== false && allAnswered(session)) {
-    revealCurrentQuestion(session, now);
-  }
   return { answer: record, question: q };
 }
 
@@ -601,6 +593,8 @@ export function buildLeaderboard(session) {
 
 export function revealCurrentQuestion(session, now = Date.now()) {
   if (session.status !== 'question') return false;
+  // Answers are revealed only after the full question timer has elapsed.
+  if (!session.phaseEndsAt || now < session.phaseEndsAt) return false;
   const q = session.questions[session.currentQuestionIndex];
   if (!q) return false;
   const answers = session.answers[q.id] || {};
