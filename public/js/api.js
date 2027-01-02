@@ -42,6 +42,18 @@ export class ApiError extends Error {
 let onUnauthorized = null;
 export function setUnauthorizedHandler(fn) { onUnauthorized = fn; }
 
+// Server clock offset estimate, latency-compensated using the midpoint of each request.
+let serverClockOffset = 0;
+export function getServerClockOffset() { return serverClockOffset; }
+export function serverNow() { return Date.now() + serverClockOffset; }
+function sampleServerClock(data, startedAt, receivedAt) {
+  const st = Number(data && data.serverTime);
+  if (!Number.isFinite(st) || st <= 0) return;
+  const rtt = Math.max(0, receivedAt - startedAt);
+  const midpoint = startedAt + rtt / 2;
+  serverClockOffset = st - midpoint;
+}
+
 function buildUrl(path, query) {
   if (!query) return path;
   const parts = [];
@@ -64,11 +76,13 @@ async function request(path, { method = 'GET', body, query, admin = false, token
     payload = JSON.stringify(body);
   }
   let res;
+  const startedAt = Date.now();
   try {
     res = await fetch(buildUrl(path, query), { method, headers, body: payload, credentials: 'same-origin' });
   } catch (err) {
     throw new ApiError('Network problem — could not reach the quiz server. Check your connection and try again.', 0);
   }
+  const receivedAt = Date.now();
   const ct = res.headers.get('content-type') || '';
   let data = null;
   if (ct.includes('application/json')) {
@@ -76,6 +90,7 @@ async function request(path, { method = 'GET', body, query, admin = false, token
   } else if (!res.ok) {
     try { data = await res.text(); } catch { data = null; }
   }
+  if (data && typeof data === 'object') sampleServerClock(data, startedAt, receivedAt);
   if (!res.ok) {
     const message = (data && typeof data === 'object' && data.error) || `Request failed (${res.status}).`;
     if (res.status === 401 && typeof onUnauthorized === 'function') {

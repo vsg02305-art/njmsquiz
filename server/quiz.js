@@ -21,6 +21,7 @@ export const TYPE_LABELS = {
 };
 export const DEFAULT_TIMER_SECONDS = 15;
 export const DEFAULT_COUNTDOWN_SECONDS = 10;
+export const PRE_QUESTION_SECONDS = 5;
 export const DEFAULT_POINTS = 1000;
 
 export function clampInt(value, min, max, fallback) {
@@ -383,6 +384,20 @@ function beginQuestion(session, index, now) {
   session.phaseEndsAt = now + questionTimerSeconds(session, q) * 1000;
 }
 
+function beginPreQuestion(session, qIndex, now) {
+  const q = session.questions[qIndex];
+  if (!q) return false;
+  const timeline = ensureTimeline(session);
+  const timelineIndex = timeline.findIndex((seg) => seg.type === 'question' && seg.questionId === q.id);
+  if (timelineIndex >= 0) session.currentTimelineIndex = timelineIndex;
+  session.currentQuestionIndex = qIndex;
+  session.videoUrl = null;
+  session.status = 'prequestion';
+  session.phaseStartedAt = now;
+  session.phaseEndsAt = now + PRE_QUESTION_SECONDS * 1000;
+  return true;
+}
+
 function beginTimelineSegment(session, index, now) {
   const timeline = ensureTimeline(session);
   const seg = timeline[index];
@@ -391,7 +406,7 @@ function beginTimelineSegment(session, index, now) {
   if (seg.type === 'question') {
     const qIndex = session.questions.findIndex((q) => q.id === seg.questionId);
     if (qIndex < 0) return advanceTimeline(session, index + 1, now);
-    beginQuestion(session, qIndex, now);
+    beginPreQuestion(session, qIndex, now);
     return true;
   }
   session.status = 'video';
@@ -424,7 +439,7 @@ export function startSession(session, now = Date.now()) {
   session.stoppedAt = null;
   session.stoppedFromStatus = null;
   session.phaseStartedAt = now;
-  if (resumed && resumeStatus && ['question', 'leaderboard', 'video', 'countdown'].includes(resumeStatus)) {
+  if (resumed && resumeStatus && ['question', 'leaderboard', 'video', 'countdown', 'prequestion'].includes(resumeStatus)) {
     session.status = resumeStatus;
     const remaining = Math.max(0, session.stoppedRemainingMs ?? 0);
     session.stoppedRemainingMs = null;
@@ -480,6 +495,10 @@ export function tickSession(session, now = Date.now()) {
   if (now < session.phaseEndsAt) return false;
   if (session.status === 'countdown') {
     if (!advanceTimeline(session, 0, now)) endSession(session, now);
+    return true;
+  }
+  if (session.status === 'prequestion') {
+    beginQuestion(session, session.currentQuestionIndex, now);
     return true;
   }
   if (session.status === 'question') {

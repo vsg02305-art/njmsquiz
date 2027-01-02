@@ -205,6 +205,7 @@ export function userLiveState(userId) {
   let phase;
   if (isEnded) phase = 'ended';
   else if (session.status === 'lobby') phase = joined ? 'lobby' : 'join';
+  else if (session.status === 'prequestion') phase = joined ? 'prequestion' : 'join';
   else if (session.status === 'question') phase = joined ? 'question' : 'join';
   else if (session.status === 'leaderboard') phase = joined ? 'leaderboard' : 'join';
   else if (session.status === 'video') phase = joined ? 'video' : 'join';
