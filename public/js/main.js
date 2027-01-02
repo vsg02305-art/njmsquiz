@@ -32,10 +32,15 @@ function mount() {
     root.innerHTML = '';
   }
   if (!active) {
-    active = { kind, app: kind === 'admin' ? createAdminApp(root) : createUserApp(root) };
+    active = { kind, mounted: false, app: kind === 'admin' ? createAdminApp(root) : createUserApp(root) };
   }
   try {
-    active.app.render();
+    if (!active.mounted && typeof active.app.mount === 'function') {
+      active.mounted = true;
+      active.app.mount();
+    } else {
+      active.app.render();
+    }
   } catch (err) {
     console.error('[njms-quiz] render error:', err);
     root.innerHTML = '<div class="page narrow"><div class="card"><h2>Something went wrong</h2><p class="muted">Please reload the page and try again.</p></div></div>';

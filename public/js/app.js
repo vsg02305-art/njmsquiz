@@ -1863,7 +1863,6 @@ export function createUserApp(root) {
   /* ---------------------------------- lifecycle ---------------------------------- */
   return {
     mount() {
-      window.addEventListener('hashchange', this._onHash = () => { render(); });
       startTicker();
       if (state.token) connectStream();
       render(true);
